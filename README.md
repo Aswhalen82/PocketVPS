@@ -72,16 +72,34 @@
 └── app/src/test/                     # Unit tests (YAML parser, shell escaping, auth/security)
 ```
 
-## Build Lokal
+## Build Lokal (Full Release)
 
 Prasyarat: **JDK 17+**, **Android SDK (API 35)**, `ANDROID_HOME` sudah di-set.
 
 ```bash
 chmod +x gradlew
-./gradlew testDebugUnitTest
-./gradlew assembleDebug
+./gradlew testReleaseUnitTest
+
+# Buat keystore release permanen sekali saja (simpan baik-baik, JANGAN di-commit ke git):
+keytool -genkeypair -keystore pocketvps-release.jks -storetype PKCS12 \
+  -alias pocketvps-release -keyalg RSA -keysize 4096 -validity 10000
+
+# Build Full Signed Release APK (R8 minify + shrinkResources + non-debuggable):
+RELEASE_KEYSTORE_PATH="$PWD/pocketvps-release.jks" \
+RELEASE_KEYSTORE_PASSWORD="PASSWORD_KAMU" \
+RELEASE_KEY_ALIAS="pocketvps-release" \
+RELEASE_KEY_PASSWORD="PASSWORD_KAMU" \
+./gradlew assembleRelease
 ```
 
-Hasil APK:
-- Debug: `app/build/outputs/apk/debug/app-debug.apk`
-- Release (unsigned): `app/build/outputs/apk/release/app-release-unsigned.apk`
+Hasil Full Release APK:
+- `app/build/outputs/apk/release/app-release.apk`
+
+### GitHub Actions Release Signing (Permanen)
+Workflow [build-apk.yml](.github/workflows/build-apk.yml) otomatis membuat & mengunggah **Full Signed Release APK** (`PocketVPS-v1.0.0-release.apk`) tanpa debug APK. Agar tanda tangan aplikasi selalu konsisten saat update di masa depan, tambahkan 4 Repository Secrets di GitHub (**Settings → Secrets and variables → Actions**):
+- `KEYSTORE_BASE64`: hasil `base64 -w0 pocketvps-release.jks`
+- `KEYSTORE_PASSWORD`: password keystore
+- `KEY_ALIAS`: alias key (mis. `pocketvps-release`)
+- `KEY_PASSWORD`: password key
+
+*(Jika secrets belum diisi, CI akan otomatis membuat RSA-4096 release keystore sementara dengan peringatan agar build tetap menghasilkan full release APK yang langsung bisa dipasang.)*
