@@ -34,6 +34,8 @@ class VpsController private constructor(private val appContext: Context) {
     val monitor = SystemMonitor(appContext)
     val chroot = ChrootManager(appContext, prefs, logs)
     val deployer = com.pocketvps.app.core.AppDeployManager(appContext, chroot, logs)
+    val toolbox = com.pocketvps.app.core.VpsToolboxManager(appContext, chroot, logs)
+    val terminalSessions = com.pocketvps.app.core.TerminalSessionManager()
     val tunnel = TunnelManager(chroot, prefs, logs)
     val httpServer = AdminHttpServer(appContext, prefs, logs, this)
 
@@ -536,6 +538,98 @@ class VpsController private constructor(private val appContext: Context) {
                 appendConsole("ERROR: Akses root tidak tersedia.")
                 1
             }
+            endConsole(code)
+            refreshAll()
+            setBusy(false, "")
+        }
+    }
+
+    fun backupVpsAsync() {
+        if (_state.value.busy) return
+        scope.launch {
+            beginConsole("Backup VPS ke /sdcard/PocketVPS-Backup")
+            setBusy(true, "Membuat arsip backup...")
+            val code = if (ensureRoot() != null) {
+                toolbox.createBackupToSdcard { appendConsole(it) }.exitCode
+            } else {
+                appendConsole("ERROR: Akses root tidak tersedia.")
+                1
+            }
+            endConsole(code)
+            setBusy(false, "")
+        }
+    }
+
+    fun restoreVpsAsync(uri: Uri) {
+        if (_state.value.busy) return
+        scope.launch {
+            beginConsole("Restore Backup VPS")
+            setBusy(true, "Mengekstrak backup...")
+            val code = if (ensureRoot() != null) {
+                toolbox.restoreBackupFromUri(uri) { appendConsole(it) }.exitCode
+            } else {
+                appendConsole("ERROR: Akses root tidak tersedia.")
+                1
+            }
+            endConsole(code)
+            refreshAll()
+            setBusy(false, "")
+        }
+    }
+
+    fun setTimezoneAsync(tz: String) {
+        if (_state.value.busy) return
+        scope.launch {
+            beginConsole("Atur Timezone: $tz")
+            setBusy(true, "Mengatur timezone...")
+            val code = if (ensureRoot() != null) {
+                toolbox.setTimezone(tz) { appendConsole(it) }.exitCode
+            } else 1
+            endConsole(code)
+            setBusy(false, "")
+        }
+    }
+
+    fun cleanCachesAsync() {
+        if (_state.value.busy) return
+        scope.launch {
+            beginConsole("Bersihkan Cache Sistem")
+            setBusy(true, "Membersihkan cache...")
+            val code = if (ensureRoot() != null) {
+                toolbox.cleanCaches { appendConsole(it) }.exitCode
+            } else 1
+            endConsole(code)
+            refreshAll()
+            setBusy(false, "")
+        }
+    }
+
+    fun runNetworkDiagAsync() {
+        if (_state.value.busy) return
+        scope.launch {
+            beginConsole("Diagnostik Jaringan")
+            setBusy(true, "Menjalankan DNS / ping / WAN IP...")
+            val code = if (ensureRoot() != null) {
+                toolbox.runNetworkDiagnostic { appendConsole(it) }.exitCode
+            } else 1
+            endConsole(code)
+            setBusy(false, "")
+        }
+    }
+
+    fun setSshPasswordAuthAndApply(enabled: Boolean) {
+        prefs.sshPasswordAuthEnabled = enabled
+        scope.launch {
+            beginConsole("Update Kebijakan SSH")
+            setBusy(true, "Menerapkan konfigurasi sshd...")
+            val code = if (ensureRoot() != null) {
+                val cfg = chroot.configureSsh()
+                appendConsole(cfg.combined.ifBlank { if (cfg.isSuccess) "OK: sshd_config diperbarui" else "ERROR" })
+                if (cfg.isSuccess && _state.value.rootfs.sshRunning) {
+                    chroot.stopSshd { appendConsole(it) }
+                    chroot.startSshd { appendConsole(it) }.exitCode
+                } else cfg.exitCode
+            } else 1
             endConsole(code)
             refreshAll()
             setBusy(false, "")

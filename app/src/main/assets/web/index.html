@@ -41,6 +41,7 @@
         <button class="nav-btn" data-tab="files">File Manager</button>
         <button class="nav-btn" data-tab="apps">Deploy &amp; Apps</button>
         <button class="nav-btn" data-tab="packages">Services &amp; Stack</button>
+        <button class="nav-btn" data-tab="toolbox">Toolbox</button>
         <button class="nav-btn" data-tab="tunnel">Tunnel Publik</button>
         <button class="nav-btn" data-tab="logs">Logs</button>
       </nav>
@@ -146,16 +147,28 @@
       <!-- File Manager -->
       <section id="tab-files" class="tab">
         <div class="card">
+          <div class="quick-cmds" id="fm-bookmarks">
+            <button class="chip small" data-bm="/root">/root</button>
+            <button class="chip small" data-bm="/var/www/apps">/var/www/apps</button>
+            <button class="chip small" data-bm="/var/www/html">/var/www/html</button>
+            <button class="chip small" data-bm="/etc/nginx">/etc/nginx</button>
+            <button class="chip small" data-bm="/etc/pocketvps">/etc/pocketvps</button>
+            <button class="chip small" data-bm="/var/log">/var/log</button>
+            <button class="chip small" data-bm="/">/</button>
+          </div>
           <div class="row-between wrap">
             <div class="path-bar">
               <button id="fm-up" class="btn ghost small">&larr; Atas</button>
               <input id="fm-path" class="mono" type="text" value="/root" />
               <button id="fm-go" class="btn primary small">Buka</button>
             </div>
-            <div class="btn-row">
+            <div class="btn-row" style="margin-top:0">
+              <input id="fm-search" type="text" placeholder="Cari file..." style="width:150px;padding:6px 10px;font-size:12px" />
+              <button id="fm-search-btn" class="btn ghost small">Cari</button>
+              <button id="fm-newfile" class="btn ghost small">+ File</button>
               <button id="fm-mkdir" class="btn ghost small">+ Folder</button>
               <label class="btn primary small file-label">
-                Upload File
+                Upload
                 <input id="fm-upload" type="file" hidden />
               </label>
             </div>
@@ -229,6 +242,73 @@
           <div id="inst-console" class="terminal install-console"></div>
         </div>
         <div id="stack-grid" class="grid two"></div>
+      </section>
+
+      <!-- Toolbox -->
+      <section id="tab-toolbox" class="tab">
+        <div class="grid two">
+          <div class="card">
+            <h3>Perawatan, Backup &amp; Timezone</h3>
+            <div class="kv-inline"><span>Timezone:</span> <strong id="tb-tz" class="mono">-</strong></div>
+            <div class="btn-row">
+              <button class="btn primary small" data-tb="backup">Backup .tar.gz</button>
+              <button class="btn ghost small" data-tb="clean_cache">Bersihkan Cache</button>
+              <button class="btn ghost small" data-tb="netdiag">Diagnostik WAN/DNS</button>
+            </div>
+            <div class="quick-cmds" style="margin-top:12px">
+              <button class="chip small" data-tz="Asia/Jakarta">Asia/Jakarta</button>
+              <button class="chip small" data-tz="Asia/Makassar">Asia/Makassar</button>
+              <button class="chip small" data-tz="Asia/Jayapura">Asia/Jayapura</button>
+              <button class="chip small" data-tz="UTC">UTC</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <h3 style="margin:0">Cron Scheduler</h3>
+              <button id="tb-crond-btn" class="btn ghost small">Start crond</button>
+            </div>
+            <div class="form-col">
+              <input id="tb-cron-sched" class="mono" type="text" value="0 * * * *" placeholder="*/5 * * * *" />
+              <input id="tb-cron-cmd" class="mono" type="text" placeholder="curl -s http://127.0.0.1:8081/ping" />
+              <button id="tb-cron-add" class="btn ok small">Tambah Cron Job</button>
+            </div>
+            <div id="tb-cron-list" style="margin-top:10px"></div>
+          </div>
+        </div>
+
+        <div class="grid two">
+          <div class="card">
+            <div class="row-between">
+              <h3 style="margin:0">Port Aktif (LISTEN)</h3>
+              <button id="tb-refresh" class="btn ghost small">Refresh</button>
+            </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead><tr><th>Proto</th><th>Port</th><th>Address</th><th>Proses</th></tr></thead>
+                <tbody id="tb-ports-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Proses Linux Teratas</h3>
+            <div class="table-wrap">
+              <table class="table">
+                <thead><tr><th>PID</th><th>RAM</th><th>Perintah</th><th>Aksi</th></tr></thead>
+                <tbody id="tb-procs-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Startup Script (<code>/etc/pocketvps/services.sh</code>)</h3>
+          <textarea id="tb-startup" class="mono" rows="6" spellcheck="false"></textarea>
+          <div class="btn-row">
+            <button id="tb-startup-save" class="btn primary small">Simpan services.sh (+x)</button>
+          </div>
+        </div>
       </section>
 
       <!-- Tunnel -->

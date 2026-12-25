@@ -356,10 +356,150 @@ class AdminHttpServer(
                 sendJson(output, if (res.isSuccess) 200 else 400, "OK", JSONObject().put("ok", res.isSuccess).put("message", res.combined))
             }
 
+            path == "/api/files/rename" && method == "POST" -> {
+                val json = readJsonBody(bodyStream, contentLength)
+                val oldPath = json.optString("oldPath", "")
+                val newPath = json.optString("newPath", "")
+                if (oldPath.isBlank() || newPath.isBlank()) {
+                    sendJson(output, 400, "Bad Request", JSONObject().put("error", "oldPath dan newPath wajib"))
+                    return
+                }
+                val res = runBlocking { controller.chroot.renamePath(oldPath, newPath) }
+                sendJson(output, if (res.isSuccess) 200 else 400, "OK", JSONObject().put("ok", res.isSuccess).put("message", res.combined))
+            }
+
+            path == "/api/files/chmod" && method == "POST" -> {
+                val json = readJsonBody(bodyStream, contentLength)
+                val targetPath = json.optString("path", "")
+                val mode = json.optString("mode", "")
+                val res = runBlocking { controller.chroot.chmodPath(targetPath, mode) }
+                sendJson(output, if (res.isSuccess) 200 else 400, "OK", JSONObject().put("ok", res.isSuccess).put("message", res.combined))
+            }
+
+            path == "/api/files/zip" && method == "POST" -> {
+                val json = readJsonBody(bodyStream, contentLength)
+                val targetPath = json.optString("path", "")
+                val res = runBlocking { controller.chroot.createZip(targetPath) }
+                sendJson(output, if (res.isSuccess) 200 else 500, "OK", JSONObject().put("ok", res.isSuccess).put("message", res.combined))
+            }
+
+            path == "/api/files/extract" && method == "POST" -> {
+                val json = readJsonBody(bodyStream, contentLength)
+                val targetPath = json.optString("path", "")
+                val res = runBlocking { controller.chroot.extractArchive(targetPath) }
+                sendJson(output, if (res.isSuccess) 200 else 500, "OK", JSONObject().put("ok", res.isSuccess).put("message", res.combined))
+            }
+
+            path == "/api/files/search" && method == "GET" -> {
+                val base = query["path"].orEmpty().ifBlank { "/root" }
+                val q = query["q"].orEmpty()
+                val files = runBlocking { controller.chroot.searchFiles(base, q) }
+                sendJson(
+                    output,
+                    200,
+                    "OK",
+                    JSONObject()
+                        .put("path", RootShell.normalizeChrootPath(base))
+                        .put("files", JsonCodec.fileListToJson(files)),
+                )
+            }
+
+            path == "/api/toolbox/status" && method == "GET" -> {
+                val (cronRunning, jobs) = if (controller.state.value.rootfs.installed) {
+                    runBlocking { controller.toolbox.listCronJobs() }
+                } else (false to emptyList())
+                val ports = runBlocking { controller.toolbox.listListeningPorts() }
+                val procs = if (controller.state.value.rootfs.installed) {
+                    runBlocking { controller.toolbox.listChrootProcesses() }
+                } else emptyList()
+                val tz = if (controller.state.value.rootfs.installed) {
+                    runBlocking { controller.toolbox.readCurrentTimezone() }
+                } else "UTC"
+                val startup = if (controller.state.value.rootfs.installed) {
+                    runBlocking { controller.toolbox.readStartupScript() }
+                } else ""
+                val body = JSONObject().apply {
+                    put("crondRunning", cronRunning)
+                    put("timezone", tz)
+                    put("startupScript", startup)
+                    put("cronJobs", org.json.JSONArray().apply {
+                        jobs.forEach { j ->
+                            put(JSONObject().put("schedule", j.schedule).put("command", j.command).put("raw", j.raw))
+                        }
+                    })
+                    put("ports", org.json.JSONArray().apply {
+                        ports.forEach { p ->
+                            put(JSONObject().put("proto", p.proto).put("address", p.address).put("port", p.port).put("process", p.process))
+                        }
+                    })
+                    put("processes", org.json.JSONArray().apply {
+                        procs.forEach { p ->
+                            put(JSONObject().put("pid", p.pid).put("user", p.user).put("cpu", p.cpu).put("mem", p.mem).put("command", p.command))
+                        }
+                    })
+                }
+                sendJson(output, 200, "OK", body)
+            }
+
+            path == "/api/toolbox/action" && method == "POST" -> {
+                handleToolboxAction(readJsonBody(bodyStream, contentLength), output)
+            }
+
             else -> {
                 sendJson(output, 404, "Not Found", JSONObject().put("error", "Endpoint tidak ditemukan: $path"))
             }
         }
+    }
+
+    private fun handleToolboxAction(json: JSONObject, output: OutputStream) {
+        val action = json.optString("action", "")
+        var ok = true
+        val msg: String
+        when (action) {
+            "add_cron" -> {
+                val r = runBlocking { controller.toolbox.addCronJob(json.optString("schedule", ""), json.optString("command", "")) }
+                ok = r.isSuccess; msg = r.combined
+            }
+            "delete_cron" -> {
+                val r = runBlocking { controller.toolbox.deleteCronJob(json.optString("raw", "")) }
+                ok = r.isSuccess; msg = r.combined
+            }
+            "toggle_crond" -> {
+                val r = runBlocking { controller.toolbox.toggleCrond(json.optBoolean("enable", true)) }
+                ok = r.isSuccess; msg = r.combined
+            }
+            "kill_pid" -> {
+                val pid = json.optInt("pid", -1)
+                val force = json.optBoolean("force", false)
+                val r = runBlocking { controller.toolbox.killProcess(pid, force) }
+                ok = r.isSuccess; msg = r.combined
+            }
+            "set_timezone" -> {
+                controller.setTimezoneAsync(json.optString("timezone", "Asia/Jakarta"))
+                msg = "Mengatur timezone di background. Pantau Terminal Installer."
+            }
+            "save_startup" -> {
+                val r = runBlocking { controller.toolbox.saveStartupScript(json.optString("content", "")) }
+                ok = r.isSuccess; msg = r.combined.ifBlank { if (ok) "services.sh tersimpan (+x)" else "Gagal simpan" }
+            }
+            "clean_cache" -> {
+                controller.cleanCachesAsync()
+                msg = "Pembersihan cache dimulai. Pantau Terminal Installer."
+            }
+            "netdiag" -> {
+                controller.runNetworkDiagAsync()
+                msg = "Diagnostik jaringan berjalan. Pantau Terminal Installer."
+            }
+            "backup" -> {
+                controller.backupVpsAsync()
+                msg = "Backup dimulai ke /sdcard/PocketVPS-Backup."
+            }
+            else -> {
+                sendJson(output, 400, "Bad Request", JSONObject().put("error", "Aksi toolbox tidak dikenal: $action"))
+                return
+            }
+        }
+        sendJson(output, if (ok) 200 else 500, if (ok) "OK" else "Error", JSONObject().put("ok", ok).put("message", msg))
     }
 
     private fun handleLogin(

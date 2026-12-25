@@ -689,7 +689,7 @@ EOF
 Port $port
 ListenAddress 0.0.0.0
 PermitRootLogin yes
-PasswordAuthentication yes
+PasswordAuthentication ${if (prefs.sshPasswordAuthEnabled) "yes" else "no"}
 PubkeyAuthentication yes
 AuthorizedKeysFile .ssh/authorized_keys
 Subsystem sftp internal-sftp
@@ -936,6 +936,147 @@ EOF
         }
         val target = resolveHostPath(norm)
         RootShell.exec("rm -rf ${RootShell.shellQuote(target)}", timeoutSec = 30)
+    }
+
+    suspend fun renamePath(oldChrootPath: String, newChrootPath: String): ShellResult = withContext(Dispatchers.IO) {
+        val oldNorm = RootShell.normalizeChrootPath(oldChrootPath)
+        val newNorm = RootShell.normalizeChrootPath(newChrootPath)
+        if (oldNorm == "/" || oldNorm in PROTECTED_PATHS || newNorm == "/") {
+            return@withContext ShellResult(-1, "", "Path sistem dilindungi")
+        }
+        val src = resolveHostPath(oldNorm)
+        val dst = resolveHostPath(newNorm)
+        RootShell.exec("mv ${RootShell.shellQuote(src)} ${RootShell.shellQuote(dst)} 2>&1", timeoutSec = 20)
+    }
+
+    suspend fun chmodPath(chrootPath: String, octalMode: String): ShellResult = withContext(Dispatchers.IO) {
+        val cleanMode = octalMode.trim()
+        if (!Regex("^[0-7]{3,4}$").matches(cleanMode)) {
+            return@withContext ShellResult(-1, "", "Mode octal tidak valid (contoh: 644, 755, 600)")
+        }
+        val target = resolveHostPath(RootShell.normalizeChrootPath(chrootPath))
+        RootShell.exec("chmod $cleanMode ${RootShell.shellQuote(target)} 2>&1", timeoutSec = 15)
+    }
+
+    suspend fun extractArchive(chrootPath: String): ShellResult = withContext(Dispatchers.IO) {
+        val norm = RootShell.normalizeChrootPath(chrootPath)
+        val parent = norm.substringBeforeLast('/').ifBlank { "/" }
+        val lower = norm.lowercase()
+        val qSrc = RootShell.shellQuote(norm)
+        val qDst = RootShell.shellQuote(parent)
+        val cmd = when {
+            lower.endsWith(".zip") -> """
+                if command -v unzip >/dev/null 2>&1; then
+                    unzip -oq $qSrc -d $qDst
+                elif command -v python3 >/dev/null 2>&1; then
+                    python3 -m zipfile -e $qSrc $qDst
+                else
+                    echo "ERROR: unzip belum terpasang" >&2; exit 1
+                fi
+                echo "OK: Ekstrak zip selesai ke $parent"
+            """.trimIndent()
+            lower.endsWith(".tar.gz") || lower.endsWith(".tgz") ->
+                "tar -xzf $qSrc -C $qDst && echo 'OK: Ekstrak tar.gz selesai ke $parent'"
+            lower.endsWith(".tar.xz") || lower.endsWith(".txz") ->
+                "tar -xJf $qSrc -C $qDst && echo 'OK: Ekstrak tar.xz selesai ke $parent'"
+            lower.endsWith(".tar") ->
+                "tar -xf $qSrc -C $qDst && echo 'OK: Ekstrak tar selesai ke $parent'"
+            else -> "echo 'ERROR: Format arsip tidak didukung (gunakan .zip/.tar.gz/.tar.xz/.tar)' >&2; exit 1"
+        }
+        execInChroot(cmd, timeoutSec = 180)
+    }
+
+    suspend fun createZip(chrootPath: String): ShellResult = withContext(Dispatchers.IO) {
+        val norm = RootShell.normalizeChrootPath(chrootPath)
+        if (norm == "/") return@withContext ShellResult(-1, "", "Tidak bisa mengkompres root /")
+        val parent = norm.substringBeforeLast('/').ifBlank { "/" }
+        val baseName = norm.substringAfterLast('/')
+        val outZip = "$parent/$baseName.zip"
+        val cmd = """
+            set -e
+            cd ${RootShell.shellQuote(parent)}
+            if command -v zip >/dev/null 2>&1; then
+                zip -r ${RootShell.shellQuote(outZip)} ${RootShell.shellQuote(baseName)}
+            elif command -v python3 >/dev/null 2>&1; then
+                python3 -c "import shutil; shutil.make_archive(${RootShell.shellQuote("$parent/$baseName")}, 'zip', ${RootShell.shellQuote(parent)}, ${RootShell.shellQuote(baseName)})"
+            else
+                tar -czf ${RootShell.shellQuote("$parent/$baseName.tar.gz")} ${RootShell.shellQuote(baseName)}
+                echo "OK: Tersimpan sebagai $parent/$baseName.tar.gz"
+                exit 0
+            fi
+            echo "OK: Tersimpan sebagai $outZip"
+        """.trimIndent()
+        execInChroot(cmd, timeoutSec = 180)
+    }
+
+    suspend fun searchFiles(baseChrootPath: String, query: String): List<Map<String, Any>> = withContext(Dispatchers.IO) {
+        val norm = RootShell.normalizeChrootPath(baseChrootPath)
+        val q = query.trim()
+        if (q.isEmpty()) return@withContext listFiles(norm)
+        val res = execInChroot(
+            "find ${RootShell.shellQuote(norm)} -maxdepth 3 -iname ${RootShell.shellQuote("*$q*")} 2>/dev/null | head -n 60",
+            timeoutSec = 15,
+        )
+        if (!res.isSuccess) return@withContext emptyList()
+        res.stdout.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != norm }
+            .map { path ->
+                mapOf(
+                    "name" to path.substringAfterLast('/'),
+                    "path" to path,
+                    "type" to "file",
+                    "size" to 0L,
+                    "mode" to "match",
+                )
+            }
+            .toList()
+    }
+
+    suspend fun generateSshKeypair(overwrite: Boolean = false): ShellResult = withContext(Dispatchers.IO) {
+        val cmd = """
+            set -e
+            mkdir -p /root/.ssh
+            chmod 700 /root/.ssh
+            if [ -f /root/.ssh/id_ed25519 ] && [ "${if (overwrite) "1" else "0"}" = "0" ]; then
+                echo "OK: Keypair Ed25519 sudah ada"
+            else
+                rm -f /root/.ssh/id_ed25519 /root/.ssh/id_ed25519.pub
+                ssh-keygen -t ed25519 -N "" -C "pocketvps@$(hostname)" -f /root/.ssh/id_ed25519
+            fi
+            cat /root/.ssh/id_ed25519.pub
+        """.trimIndent()
+        execInChroot(cmd, timeoutSec = 20)
+    }
+
+    suspend fun readSshPublicKey(): String = withContext(Dispatchers.IO) {
+        val res = execInChroot("cat /root/.ssh/id_ed25519.pub 2>/dev/null || true", timeoutSec = 10)
+        res.stdout.trim()
+    }
+
+    suspend fun readAuthorizedKeys(): String = withContext(Dispatchers.IO) {
+        val res = execInChroot("cat /root/.ssh/authorized_keys 2>/dev/null || true", timeoutSec = 10)
+        res.stdout.trim()
+    }
+
+    suspend fun saveAuthorizedKeys(content: String): ShellResult = withContext(Dispatchers.IO) {
+        val escaped = RootShell.shellQuote(content.trim())
+        execInChroot(
+            """
+                set -e
+                mkdir -p /root/.ssh
+                chmod 700 /root/.ssh
+                printf '%s\n' $escaped > /root/.ssh/authorized_keys
+                chmod 600 /root/.ssh/authorized_keys
+                echo "OK: authorized_keys disimpan"
+            """.trimIndent(),
+            timeoutSec = 15,
+        )
+    }
+
+    suspend fun listActiveSshSessions(): List<String> = withContext(Dispatchers.IO) {
+        val res = execInChroot("who 2>/dev/null || true", timeoutSec = 10)
+        res.stdout.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
     }
 
     fun resolveHostPath(chrootPath: String): String {

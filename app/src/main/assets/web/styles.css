@@ -27,8 +27,9 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); f
 .brand-icon { width: 42px; height: 42px; border-radius: 12px; background: rgba(34,211,238,.12); border: 1px solid rgba(34,211,238,.4); color: var(--cyan); font-family: var(--mono); font-weight: 700; display: grid; place-items: center; }
 
 label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
-input, textarea { width: 100%; background: #0d1320; border: 1px solid var(--border); border-radius: 10px; color: var(--text); padding: 10px 12px; font-size: 14px; outline: none; }
-input:focus, textarea:focus { border-color: var(--cyan); }
+input, textarea, select { width: 100%; background: #0d1320; border: 1px solid var(--border); border-radius: 10px; color: var(--text); padding: 10px 12px; font-size: 14px; outline: none; }
+input:focus, textarea:focus, select:focus { border-color: var(--cyan); }
+.act-group { display: flex; flex-wrap: wrap; gap: 5px; }
 .hint { margin: 14px 0 0; font-size: 12px; color: var(--muted); }
 .error-text { color: var(--rose); font-size: 13px; margin: 10px 0; }
 

@@ -93,6 +93,10 @@ class VpsPrefs(context: Context) {
         get() = prefs.getString(KEY_CUSTOM_ROOTFS_URL, "") ?: ""
         set(value) = prefs.edit().putString(KEY_CUSTOM_ROOTFS_URL, value.trim()).apply()
 
+    var sshPasswordAuthEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SSH_PASS_AUTH, true)
+        set(value) = prefs.edit().putBoolean(KEY_SSH_PASS_AUTH, value).apply()
+
     companion object {
         private const val PREFS_NAME = "pocketvps_prefs"
         private const val KEY_WEB_PORT = "web_port"
@@ -101,6 +105,7 @@ class VpsPrefs(context: Context) {
         private const val KEY_ADMIN_PASSWORD = "admin_password"
         private const val KEY_SSH_ROOT_PASSWORD = "ssh_root_password"
         private const val KEY_SSH_AUTH_KEY = "ssh_auth_key"
+        private const val KEY_SSH_PASS_AUTH = "ssh_pass_auth"
         private const val KEY_AUTO_START_BOOT = "auto_start_boot"
         private const val KEY_AUTO_MOUNT = "auto_mount"
         private const val KEY_AUTO_START_SSH = "auto_start_ssh"

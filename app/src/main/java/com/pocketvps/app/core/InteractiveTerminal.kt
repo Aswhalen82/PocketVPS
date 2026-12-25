@@ -1,0 +1,334 @@
+package com.pocketvps.app.core
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import com.pocketvps.app.model.TerminalMode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.util.concurrent.atomic.AtomicInteger
+
+data class TerminalSessionState(
+    val id: Int,
+    val title: String,
+    val mode: TerminalMode,
+    val running: Boolean = false,
+    val ptyActive: Boolean = false,
+    val output: String = "",
+    val history: List<String> = emptyList(),
+)
+
+/**
+ * Persistent Termux-like interactive shell session supporting multiple tabs,
+ * live char-level output streaming, optional PTY via python3/script,
+ * CTRL/ESC/TAB/Arrow control bytes, and ANSI color rendering.
+ */
+class InteractiveTerminalSession(
+    val id: Int,
+    initialMode: TerminalMode = TerminalMode.CHROOT,
+) {
+    private val _state = MutableStateFlow(
+        TerminalSessionState(
+            id = id,
+            title = if (initialMode == TerminalMode.CHROOT) "Linux #$id" else "Root #$id",
+            mode = initialMode,
+        ),
+    )
+    val state: StateFlow<TerminalSessionState> = _state.asStateFlow()
+
+    @Volatile
+    private var process: Process? = null
+
+    @Volatile
+    private var writer: OutputStreamWriter? = null
+
+    private var readerThread: Thread? = null
+    private val outputBuf = StringBuilder()
+    private val bufLock = Any()
+
+    fun start(mode: TerminalMode = _state.value.mode) {
+        stop()
+        synchronized(bufLock) {
+            outputBuf.setLength(0)
+        }
+        val title = if (mode == TerminalMode.CHROOT) "Linux #$id" else "Root #$id"
+        _state.value = _state.value.copy(
+            mode = mode,
+            title = title,
+            running = true,
+            ptyActive = false,
+            output = "",
+        )
+
+        val suCmd = buildInteractiveShellCommand(mode)
+        try {
+            val proc = ProcessBuilder(suCmd)
+                .redirectErrorStream(true)
+                .start()
+            process = proc
+            writer = OutputStreamWriter(proc.outputStream, Charsets.UTF_8)
+
+            // Initialize clean prompt & terminal type on start
+            val initMsg = if (mode == TerminalMode.CHROOT) {
+                "PocketVPS Interactive Shell (Linux Chroot) — ketik perintah, Ctrl+C untuk hentikan.\n"
+            } else {
+                "PocketVPS Interactive Shell (Android Root) — hati-hati dengan perintah sistem.\n"
+            }
+            appendOutput(initMsg)
+
+            readerThread = Thread {
+                try {
+                    InputStreamReader(proc.inputStream, Charsets.UTF_8).use { reader ->
+                        val chunk = CharArray(1024)
+                        while (true) {
+                            val n = reader.read(chunk)
+                            if (n <= 0) break
+                            val text = String(chunk, 0, n)
+                            if (text.contains("__PVPS_PTY__")) {
+                                _state.value = _state.value.copy(ptyActive = true)
+                                appendOutput(text.replace("__PVPS_PTY__", ""))
+                            } else {
+                                appendOutput(text)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    val code = runCatching { proc.waitFor() }.getOrDefault(-1)
+                    appendOutput("\n[Sesi berakhir — exit $code. Tekan Restart untuk membuka ulang.]\n")
+                    _state.value = _state.value.copy(running = false)
+                }
+            }.apply {
+                isDaemon = true
+                name = "PocketVPS-Term-$id"
+                start()
+            }
+        } catch (e: Exception) {
+            appendOutput("ERROR: Gagal memulai sesi terminal: ${e.message}\n")
+            _state.value = _state.value.copy(running = false)
+        }
+    }
+
+    fun sendCommand(command: String) {
+        val currentHist = _state.value.history
+        val updatedHist = if (command.isNotBlank() && currentHist.lastOrNull() != command) {
+            (currentHist + command).takeLast(60)
+        } else {
+            currentHist
+        }
+        _state.value = _state.value.copy(history = updatedHist)
+        if (!_state.value.ptyActive && command.isNotEmpty()) {
+            // Echo typed command locally when running without PTY echo
+            val prompt = if (_state.value.mode == TerminalMode.CHROOT) "$ " else "# "
+            appendOutput("$prompt$command\n")
+        }
+        sendRaw("$command\n")
+    }
+
+    fun sendRaw(data: String) {
+        Thread {
+            try {
+                val w = writer ?: return@Thread
+                synchronized(w) {
+                    w.write(data)
+                    w.flush()
+                }
+            } catch (_: Exception) {
+            }
+        }.start()
+    }
+
+    fun sendCtrlKey(letter: Char) {
+        val upper = letter.uppercaseChar()
+        if (upper in 'A'..'Z') {
+            val code = (upper.code - 'A'.code + 1).toChar()
+            sendRaw(code.toString())
+            if (upper == 'L') clear()
+        }
+    }
+
+    fun clear() {
+        synchronized(bufLock) {
+            outputBuf.setLength(0)
+        }
+        _state.value = _state.value.copy(output = "")
+    }
+
+    fun stop() {
+        runCatching { writer?.close() }
+        writer = null
+        runCatching { process?.destroyForcibly() }
+        process = null
+        readerThread = null
+        _state.value = _state.value.copy(running = false, ptyActive = false)
+    }
+
+    private fun appendOutput(text: String) {
+        if (text.isEmpty()) return
+        // Handle carriage return (\r) cleanly for progress bars / interactive redraws
+        val normalized = text.replace("\r\n", "\n")
+        synchronized(bufLock) {
+            for (ch in normalized) {
+                if (ch == '\r') {
+                    val lastNl = outputBuf.lastIndexOf("\n")
+                    if (lastNl >= 0) outputBuf.setLength(lastNl + 1) else outputBuf.setLength(0)
+                } else if (ch == '\b') {
+                    if (outputBuf.isNotEmpty() && outputBuf.last() != '\n') {
+                        outputBuf.deleteCharAt(outputBuf.length - 1)
+                    }
+                } else {
+                    outputBuf.append(ch)
+                }
+            }
+            if (outputBuf.length > MAX_OUTPUT_CHARS) {
+                outputBuf.delete(0, outputBuf.length - MAX_OUTPUT_CHARS)
+            }
+            _state.value = _state.value.copy(output = outputBuf.toString())
+        }
+    }
+
+    companion object {
+        private const val MAX_OUTPUT_CHARS = 80_000
+
+        fun buildInteractiveShellCommand(mode: TerminalMode): List<String> {
+            val su = RootShell.cachedSuPathPublic()
+            val useMm = RootShell.cachedMountMasterPublic()
+            val script = when (mode) {
+                TerminalMode.ANDROID_ROOT -> "export TERM=xterm-256color; exec /system/bin/sh -i"
+                TerminalMode.CHROOT -> {
+                    val inner = """
+                        unset LD_PRELOAD LD_LIBRARY_PATH LD_DEBUG ANDROID_ROOT ANDROID_DATA ANDROID_RUNTIME_ROOT ANDROID_TZDATA_ROOT ANDROID_ART_ROOT BOOTCLASSPATH DEX2OATBOOTCLASSPATH SYSTEMSERVERCLASSPATH 2>/dev/null || true
+                        export HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin TERM=xterm-256color LANG=C.UTF-8 TMPDIR=/tmp
+                        cd /root 2>/dev/null || cd /
+                        if command -v python3 >/dev/null 2>&1; then
+                            printf "__PVPS_PTY__"
+                            exec python3 -c 'import pty, os; os.environ["TERM"]="xterm-256color"; pty.spawn(["/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"])'
+                        elif [ -x /bin/bash ]; then
+                            exec /bin/bash -i
+                        else
+                            exec /bin/sh -i
+                        fi
+                    """.trimIndent()
+                    "ROOTFS=${RootShell.shellQuote(ChrootManager.ROOTFS_DIR)}; " +
+                        "if [ ! -d \"\$ROOTFS/bin\" ]; then echo 'ERROR: Rootfs belum terpasang. Buka tab Linux dulu.'; exit 1; fi; " +
+                        "chroot \"\$ROOTFS\" /bin/sh -c ${RootShell.shellQuote(inner)}"
+                }
+            }
+            return if (useMm) listOf(su, "-mm", "-c", script) else listOf(su, "-c", script)
+        }
+    }
+}
+
+class TerminalSessionManager {
+    private val nextId = AtomicInteger(1)
+    private val _sessions = MutableStateFlow<List<InteractiveTerminalSession>>(emptyList())
+    val sessions: StateFlow<List<InteractiveTerminalSession>> = _sessions.asStateFlow()
+
+    private val _activeSessionId = MutableStateFlow<Int?>(null)
+    val activeSessionId: StateFlow<Int?> = _activeSessionId.asStateFlow()
+
+    fun ensureDefaultSession(mode: TerminalMode = TerminalMode.CHROOT): InteractiveTerminalSession {
+        return _sessions.value.firstOrNull() ?: createSession(mode)
+    }
+
+    fun createSession(mode: TerminalMode = TerminalMode.CHROOT): InteractiveTerminalSession {
+        val session = InteractiveTerminalSession(nextId.getAndIncrement(), mode)
+        _sessions.value = _sessions.value + session
+        _activeSessionId.value = session.id
+        session.start(mode)
+        return session
+    }
+
+    fun selectSession(id: Int) {
+        if (_sessions.value.any { it.id == id }) {
+            _activeSessionId.value = id
+        }
+    }
+
+    fun closeSession(id: Int) {
+        val target = _sessions.value.find { it.id == id } ?: return
+        target.stop()
+        val remaining = _sessions.value.filterNot { it.id == id }
+        _sessions.value = remaining
+        if (_activeSessionId.value == id) {
+            _activeSessionId.value = remaining.lastOrNull()?.id
+        }
+        if (remaining.isEmpty()) {
+            createSession(TerminalMode.CHROOT)
+        }
+    }
+}
+
+object AnsiParser {
+    private val ANSI_REGEX = Regex("\u001B\\[[0-9;?]*[A-Za-z]|\u001B\\][^\u0007]*\u0007")
+    private val SGR_CODE_REGEX = Regex("\u001B\\[([0-9;]*)m")
+
+    private val DEFAULT_FG = Color(0xFFE6EDF7)
+
+    private fun fgColorFor(code: Int): Color? = when (code) {
+        30, 90 -> Color(0xFF64748B)
+        31, 91 -> Color(0xFFF43F5E)
+        32, 92 -> Color(0xFF10B981)
+        33, 93 -> Color(0xFFF59E0B)
+        34, 94 -> Color(0xFF38BDF8)
+        35, 95 -> Color(0xFFC084FC)
+        36, 96 -> Color(0xFF22D3EE)
+        37, 97 -> Color(0xFFF8FAFC)
+        39 -> DEFAULT_FG
+        else -> null
+    }
+
+    fun stripAnsi(input: String): String = ANSI_REGEX.replace(input, "")
+
+    fun toAnnotatedString(raw: String): AnnotatedString {
+        // First strip non-SGR sequences (cursor moves, OSC window titles), preserving SGR '...m'
+        val cleaned = raw.replace(Regex("\u001B\\][^\u0007]*\u0007|\u001B\\[[0-9;?]*[A-Za-ln-z]"), "")
+        return buildAnnotatedString {
+            var currentColor = DEFAULT_FG
+            var bold = false
+            var lastIdx = 0
+
+            fun appendStyled(text: String) {
+                if (text.isEmpty()) return
+                val start = length
+                append(text)
+                addStyle(
+                    SpanStyle(
+                        color = currentColor,
+                        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+                    ),
+                    start,
+                    length,
+                )
+            }
+
+            SGR_CODE_REGEX.findAll(cleaned).forEach { match ->
+                appendStyled(cleaned.substring(lastIdx, match.range.first))
+                val params = match.groupValues[1]
+                if (params.isEmpty()) {
+                    currentColor = DEFAULT_FG
+                    bold = false
+                } else {
+                    params.split(';').forEach { p ->
+                        val code = p.toIntOrNull() ?: 0
+                        when {
+                            code == 0 -> { currentColor = DEFAULT_FG; bold = false }
+                            code == 1 -> bold = true
+                            code == 22 -> bold = false
+                            else -> fgColorFor(code)?.let { currentColor = it }
+                        }
+                    }
+                }
+                lastIdx = match.range.last + 1
+            }
+            if (lastIdx < cleaned.length) {
+                appendStyled(cleaned.substring(lastIdx))
+            }
+        }
+    }
+}

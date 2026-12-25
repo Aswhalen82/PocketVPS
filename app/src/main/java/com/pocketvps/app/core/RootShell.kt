@@ -40,6 +40,9 @@ object RootShell {
         return "'" + value.replace("'", "'\\''") + "'"
     }
 
+    fun cachedSuPathPublic(): String = cachedSuPath ?: "su"
+    fun cachedMountMasterPublic(): Boolean = cachedUseMountMaster
+
     private fun buildSuCommand(suPath: String, command: String, mountMaster: Boolean = cachedUseMountMaster): List<String> {
         return if (mountMaster) listOf(suPath, "-mm", "-c", command) else listOf(suPath, "-c", command)
     }

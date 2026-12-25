@@ -87,6 +87,7 @@
     files: ['File Manager', 'Kelola, edit, upload & download file di dalam rootfs'],
     apps: ['Deploy & Apps', 'Deploy web via file/Git & jalankan Bot WA / API 24/7'],
     packages: ['Services & Stack', 'Install satu klik stack server VPS'],
+    toolbox: ['Toolbox', 'Cron, port aktif, proses, backup, timezone & services.sh'],
     tunnel: ['Tunnel Publik', 'Cloudflare Tunnel, Tailscale & Ngrok'],
     logs: ['Logs', 'Riwayat aktivitas PocketVPS'],
   };
@@ -100,6 +101,7 @@
       $('#page-sub').textContent = titles[tab][1];
       if (tab === 'logs') refreshLogs();
       if (tab === 'files') loadFiles(currentPath);
+      if (tab === 'toolbox') refreshToolbox();
     });
   });
 
@@ -460,11 +462,14 @@
   });
 
   // File Manager
-  async function loadFiles(path) {
+  async function loadFiles(path, searchQuery = '') {
     currentPath = path || '/';
     $('#fm-path').value = currentPath;
     try {
-      const res = await api(`/api/files?path=${encodeURIComponent(currentPath)}`);
+      const endpoint = searchQuery
+        ? `/api/files/search?path=${encodeURIComponent(currentPath)}&q=${encodeURIComponent(searchQuery)}`
+        : `/api/files?path=${encodeURIComponent(currentPath)}`;
+      const res = await api(endpoint);
       if (!res.ok) return;
       const data = await res.json();
       currentPath = data.path;
@@ -486,14 +491,58 @@
         const tdSize = document.createElement('td'); tdSize.className = 'mono'; tdSize.textContent = f.type === 'dir' ? '-' : formatBytes(f.size);
         const tdMode = document.createElement('td'); tdMode.className = 'mono small muted'; tdMode.textContent = f.mode;
         const tdAct = document.createElement('td');
+        const grp = document.createElement('div');
+        grp.className = 'act-group';
+
+        const ren = document.createElement('button');
+        ren.className = 'btn ghost small';
+        ren.textContent = 'Rename';
+        ren.onclick = async () => {
+          const nn = prompt('Nama baru:', f.name);
+          if (!nn || nn === f.name) return;
+          const parent = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) || '/' : '/';
+          const newPath = parent === '/' ? `/${nn}` : `${parent}/${nn}`;
+          const rr = await api('/api/files/rename', { method: 'POST', body: JSON.stringify({ oldPath: f.path, newPath }) });
+          const rj = await rr.json();
+          toast(rj.ok ? 'Nama diubah' : (rj.message || rj.error || 'Gagal rename'));
+          loadFiles(currentPath);
+        };
+        grp.append(ren);
+
+        const chm = document.createElement('button');
+        chm.className = 'btn ghost small';
+        chm.textContent = 'Chmod';
+        chm.onclick = async () => {
+          const m = prompt('Mode octal (mis. 644, 755, 600):', f.type === 'dir' ? '755' : '644');
+          if (!m) return;
+          const cr = await api('/api/files/chmod', { method: 'POST', body: JSON.stringify({ path: f.path, mode: m }) });
+          const cj = await cr.json();
+          toast(cj.ok ? `Chmod ${m} diterapkan` : (cj.message || cj.error || 'Gagal chmod'));
+          loadFiles(currentPath);
+        };
+        grp.append(chm);
+
+        const lower = (f.name || '').toLowerCase();
+        const isArc = lower.endsWith('.zip') || lower.endsWith('.tar.gz') || lower.endsWith('.tgz') || lower.endsWith('.tar.xz') || lower.endsWith('.tar');
+        const arcBtn = document.createElement('button');
+        arcBtn.className = isArc ? 'btn ok small' : 'btn ghost small';
+        arcBtn.textContent = isArc ? 'Extract' : 'Zip';
+        arcBtn.onclick = async () => {
+          const ar = await api(isArc ? '/api/files/extract' : '/api/files/zip', { method: 'POST', body: JSON.stringify({ path: f.path }) });
+          const aj = await ar.json();
+          toast(aj.message || aj.error || (aj.ok ? 'Selesai' : 'Gagal'));
+          loadFiles(currentPath);
+        };
+        grp.append(arcBtn);
+
         if (f.type !== 'dir') {
           const dl = document.createElement('a');
           dl.className = 'btn ghost small';
-          dl.style.marginRight = '6px';
           dl.textContent = 'Unduh';
           dl.href = `/api/files/download?path=${encodeURIComponent(f.path)}`;
-          tdAct.append(dl);
+          grp.append(dl);
         }
+
         const del = document.createElement('button');
         del.className = 'btn danger small';
         del.textContent = 'Hapus';
@@ -504,19 +553,36 @@
           toast(dj.ok ? 'Dihapus' : (dj.message || 'Gagal hapus'));
           loadFiles(currentPath);
         };
-        tdAct.append(del);
+        grp.append(del);
 
+        tdAct.append(grp);
         tr.append(tdName, tdSize, tdMode, tdAct);
         tbody.append(tr);
       });
     } catch (_) {}
   }
 
+  $$('[data-bm]').forEach((b) => {
+    b.addEventListener('click', () => {
+      $('#fm-search').value = '';
+      loadFiles(b.dataset.bm);
+    });
+  });
   $('#fm-go').addEventListener('click', () => loadFiles($('#fm-path').value));
+  $('#fm-search-btn')?.addEventListener('click', () => loadFiles($('#fm-path').value, $('#fm-search').value.trim()));
   $('#fm-up').addEventListener('click', () => {
     const p = currentPath.replace(/\/+$/, '');
     const parent = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) || '/' : '/';
+    $('#fm-search').value = '';
     loadFiles(parent);
+  });
+  $('#fm-newfile')?.addEventListener('click', async () => {
+    const name = prompt('Nama file baru (mis. .env / index.html):');
+    if (!name) return;
+    const target = `${currentPath.replace(/\/+$/, '')}/${name}`;
+    await api('/api/files/write', { method: 'POST', body: JSON.stringify({ path: target, content: '' }) });
+    loadFiles(currentPath);
+    openEditor(target);
   });
   $('#fm-mkdir').addEventListener('click', async () => {
     const name = prompt('Nama folder baru:');
@@ -554,6 +620,95 @@
     toast(res.ok ? 'File tersimpan' : 'Gagal menyimpan file');
     if (res.ok) $('#editor-modal').classList.add('hidden');
   });
+
+  // Toolbox
+  let crondState = false;
+  async function refreshToolbox() {
+    try {
+      const res = await api('/api/toolbox/status');
+      if (!res.ok) return;
+      const d = await res.json();
+      crondState = !!d.crondRunning;
+      $('#tb-tz').textContent = d.timezone || '-';
+      $('#tb-crond-btn').textContent = crondState ? 'Stop crond' : 'Start crond';
+      $('#tb-startup').value = d.startupScript || '';
+
+      const cronList = $('#tb-cron-list');
+      cronList.innerHTML = '';
+      (d.cronJobs || []).forEach((j) => {
+        const row = document.createElement('div');
+        row.className = 'row-between';
+        row.style.padding = '6px 8px';
+        row.style.borderBottom = '1px solid #243047';
+        const info = document.createElement('div');
+        info.className = 'mono small';
+        info.textContent = `${j.schedule}  ${j.command}`;
+        const del = document.createElement('button');
+        del.className = 'btn danger small';
+        del.textContent = 'Hapus';
+        del.onclick = () => toolboxAction({ action: 'delete_cron', raw: j.raw });
+        row.append(info, del);
+        cronList.append(row);
+      });
+
+      const portsBody = $('#tb-ports-body');
+      portsBody.innerHTML = '';
+      (d.ports || []).slice(0, 30).forEach((p) => {
+        const tr = document.createElement('tr');
+        [p.proto, `:${p.port}`, p.address, p.process].forEach((val, idx) => {
+          const td = document.createElement('td');
+          td.className = idx === 1 ? 'mono cl-step' : 'mono small';
+          td.textContent = val;
+          tr.append(td);
+        });
+        portsBody.append(tr);
+      });
+
+      const procsBody = $('#tb-procs-body');
+      procsBody.innerHTML = '';
+      (d.processes || []).slice(0, 25).forEach((p) => {
+        const tr = document.createElement('tr');
+        const tdPid = document.createElement('td'); tdPid.className = 'mono small'; tdPid.textContent = String(p.pid);
+        const tdMem = document.createElement('td'); tdMem.className = 'mono small'; tdMem.textContent = p.mem;
+        const tdCmd = document.createElement('td'); tdCmd.className = 'mono small'; tdCmd.textContent = p.command;
+        const tdAct = document.createElement('td');
+        const grp = document.createElement('div'); grp.className = 'act-group';
+        const k1 = document.createElement('button'); k1.className = 'btn ghost small'; k1.textContent = 'TERM';
+        k1.onclick = () => toolboxAction({ action: 'kill_pid', pid: p.pid, force: false });
+        const k2 = document.createElement('button'); k2.className = 'btn danger small'; k2.textContent = 'KILL';
+        k2.onclick = () => toolboxAction({ action: 'kill_pid', pid: p.pid, force: true });
+        grp.append(k1, k2);
+        tdAct.append(grp);
+        tr.append(tdPid, tdMem, tdCmd, tdAct);
+        procsBody.append(tr);
+      });
+    } catch (_) {}
+  }
+
+  async function toolboxAction(payload) {
+    try {
+      const res = await api('/api/toolbox/action', { method: 'POST', body: JSON.stringify(payload) });
+      const data = await res.json();
+      toast(data.message || data.error || (res.ok ? 'Selesai' : 'Gagal'));
+      if (['backup', 'clean_cache', 'netdiag', 'set_timezone'].includes(payload.action)) {
+        document.querySelector('[data-tab="packages"]')?.click();
+      } else {
+        setTimeout(refreshToolbox, 400);
+      }
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  $$('[data-tb]').forEach((b) => b.addEventListener('click', () => toolboxAction({ action: b.dataset.tb })));
+  $$('[data-tz]').forEach((b) => b.addEventListener('click', () => toolboxAction({ action: 'set_timezone', timezone: b.dataset.tz })));
+  $('#tb-refresh')?.addEventListener('click', refreshToolbox);
+  $('#tb-crond-btn')?.addEventListener('click', () => toolboxAction({ action: 'toggle_crond', enable: !crondState }));
+  $('#tb-cron-add')?.addEventListener('click', () => {
+    toolboxAction({ action: 'add_cron', schedule: $('#tb-cron-sched').value.trim(), command: $('#tb-cron-cmd').value.trim() });
+    $('#tb-cron-cmd').value = '';
+  });
+  $('#tb-startup-save')?.addEventListener('click', () => toolboxAction({ action: 'save_startup', content: $('#tb-startup').value }));
 
   // Logs
   async function refreshLogs() {
