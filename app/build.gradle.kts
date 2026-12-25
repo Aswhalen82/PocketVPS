@@ -4,16 +4,23 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val releaseKeystorePath: String? = System.getenv("RELEASE_KEYSTORE_PATH")
-val releaseKeystorePassword: String? = System.getenv("RELEASE_KEYSTORE_PASSWORD")
-val releaseKeyAlias: String? = System.getenv("RELEASE_KEY_ALIAS")
-val releaseKeyPassword: String? = System.getenv("RELEASE_KEY_PASSWORD")
+// Signing lokal dibaca dari ~/.gradle/gradle.properties (di luar repo) atau env vars.
+// Lihat docs/KEYS.md untuk daftar properti dan alur rilis.
+fun signingProp(gradleKey: String, envKey: String): String? =
+    (project.findProperty(gradleKey) as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(envKey)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFilePath: String? = signingProp("pocketvpsStoreFile", "POCKETVPS_STORE_FILE")
+val releaseStorePassword: String? = signingProp("pocketvpsStorePass", "POCKETVPS_STORE_PASSWORD")
+val releaseKeyAlias: String? = signingProp("pocketvpsKeyAlias", "POCKETVPS_KEY_ALIAS") ?: "pocketvps-release"
+val releaseKeyPassword: String? = signingProp("pocketvpsKeyPass", "POCKETVPS_KEY_PASSWORD") ?: releaseStorePassword
+
 val hasReleaseSigning: Boolean =
-    !releaseKeystorePath.isNullOrBlank() &&
-        !releaseKeystorePassword.isNullOrBlank() &&
-        !releaseKeyAlias.isNullOrBlank() &&
-        !releaseKeyPassword.isNullOrBlank() &&
-        file(releaseKeystorePath).exists()
+    releaseStoreFilePath != null &&
+        releaseStorePassword != null &&
+        releaseKeyAlias != null &&
+        releaseKeyPassword != null &&
+        file(releaseStoreFilePath).exists()
 
 android {
     namespace = "com.pocketvps.app"
@@ -35,8 +42,8 @@ android {
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
-                storeFile = file(releaseKeystorePath!!)
-                storePassword = releaseKeystorePassword
+                storeFile = file(releaseStoreFilePath!!)
+                storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
                 enableV1Signing = true

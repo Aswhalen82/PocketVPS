@@ -72,34 +72,23 @@
 └── app/src/test/                     # Unit tests (YAML parser, shell escaping, auth/security)
 ```
 
-## Build Lokal (Full Release)
+## Build & Rilis (Full Release — Tanpa Keystore di Repo)
 
-Prasyarat: **JDK 17+**, **Android SDK (API 35)**, `ANDROID_HOME` sudah di-set.
+Alur rilis mengikuti pola **PureWave**: file `.jks` dan password **tidak disimpan di repo**. Detail lengkap & sidik jari sertifikat ada di [docs/KEYS.md](docs/KEYS.md).
+
+### 1. Rilis Otomatis via GitHub Actions (Cukup 2 Secrets)
+Atur 2 Repository Secrets di **Settings → Secrets and variables → Actions**:
+- `POCKETVPS_JKS_B64` (Base64 file `.jks`)
+- `POCKETVPS_JKS_PASSWORD` (password PKCS12)
+
+Setiap push ke `main` dengan `versionName` baru otomatis menjalankan unit test, build R8 release, cek `zipalign`, sign & verifikasi SHA-256 sertifikat, membuat `.sha256`, lalu menerbitkan APK langsung ke **GitHub Releases**.
+
+### 2. Build & Rilis Lokal (Satu Perintah)
+Atur `pocketvpsStoreFile`, `pocketvpsStorePass`, `pocketvpsKeyAlias`, `pocketvpsKeyPass` di `~/.gradle/gradle.properties` (lihat [docs/KEYS.md](docs/KEYS.md)), lalu:
 
 ```bash
-chmod +x gradlew
-./gradlew testReleaseUnitTest
-
-# Buat keystore release permanen sekali saja (simpan baik-baik, JANGAN di-commit ke git):
-keytool -genkeypair -keystore pocketvps-release.jks -storetype PKCS12 \
-  -alias pocketvps-release -keyalg RSA -keysize 4096 -validity 10000
-
-# Build Full Signed Release APK (R8 minify + shrinkResources + non-debuggable):
-RELEASE_KEYSTORE_PATH="$PWD/pocketvps-release.jks" \
-RELEASE_KEYSTORE_PASSWORD="PASSWORD_KAMU" \
-RELEASE_KEY_ALIAS="pocketvps-release" \
-RELEASE_KEY_PASSWORD="PASSWORD_KAMU" \
-./gradlew assembleRelease
+chmod +x gradlew scripts/*.sh
+bash scripts/release.sh 1.0.1 "Catatan rilis"
+# atau cek APK saja:
+bash scripts/verify_apk.sh 1.0.0
 ```
-
-Hasil Full Release APK:
-- `app/build/outputs/apk/release/app-release.apk`
-
-### GitHub Actions Release Signing (Permanen)
-Workflow [build-apk.yml](.github/workflows/build-apk.yml) otomatis membuat & mengunggah **Full Signed Release APK** (`PocketVPS-v1.0.0-release.apk`) tanpa debug APK. Agar tanda tangan aplikasi selalu konsisten saat update di masa depan, tambahkan 4 Repository Secrets di GitHub (**Settings → Secrets and variables → Actions**):
-- `KEYSTORE_BASE64`: hasil `base64 -w0 pocketvps-release.jks`
-- `KEYSTORE_PASSWORD`: password keystore
-- `KEY_ALIAS`: alias key (mis. `pocketvps-release`)
-- `KEY_PASSWORD`: password key
-
-*(Jika secrets belum diisi, CI akan otomatis membuat RSA-4096 release keystore sementara dengan peringatan agar build tetap menghasilkan full release APK yang langsung bisa dipasang.)*

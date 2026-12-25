@@ -1,20 +1,21 @@
-name: Build PocketVPS Release APK
+name: CI & Release PocketVPS
 
+# Alur mirip PureWave (tanpa file .jks di repo):
+# 1. Job verify: unit test release + lint vital + pastikan paket release R8 bisa dibangun.
+# 2. Job release (branch main): jika secrets POCKETVPS_JKS_B64 & POCKETVPS_JKS_PASSWORD
+#    sudah diatur, sign APK dengan apksigner, cocokkan sidik jari SHA-256 sertifikat,
+#    buat checksum .sha256, lalu terbitkan ke GitHub Releases + artifact.
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
 jobs:
-  release:
+  verify:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -34,7 +35,6 @@ jobs:
           else
             SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n1)"
           fi
-          echo "Using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
@@ -48,73 +48,184 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-
 
-      - name: Prepare Release Signing Keystore
-        shell: bash
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          KEYSTORE_FILE="$RUNNER_TEMP/pocketvps-release.jks"
-          if [ -n "${KEYSTORE_BASE64:-}" ] && [ -n "${KEYSTORE_PASSWORD:-}" ] && [ -n "${KEY_ALIAS:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
-            echo "RELEASE_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-            echo "RELEASE_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "RELEASE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "RELEASE_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
-            echo "Using permanent release keystore from GitHub Secrets."
-          else
-            echo "::warning::GitHub Secrets KEYSTORE_BASE64/KEYSTORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD belum diatur. Membuat RSA-4096 release keystore sementara agar APK release tetap ter-sign dan siap pasang. Untuk update tanpa uninstall di masa depan, simpan satu keystore permanen di GitHub Secrets."
-            GEN_PASS="$(openssl rand -hex 24)"
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE_FILE" \
-              -storetype PKCS12 \
-              -alias pocketvps-release \
-              -keyalg RSA \
-              -keysize 4096 \
-              -validity 10000 \
-              -storepass "$GEN_PASS" \
-              -keypass "$GEN_PASS" \
-              -dname "CN=PocketVPS Release, OU=Android, O=PocketVPS, L=Jakarta, C=ID"
-            echo "::add-mask::$GEN_PASS"
-            echo "RELEASE_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-            echo "RELEASE_KEYSTORE_PASSWORD=$GEN_PASS" >> "$GITHUB_ENV"
-            echo "RELEASE_KEY_ALIAS=pocketvps-release" >> "$GITHUB_ENV"
-            echo "RELEASE_KEY_PASSWORD=$GEN_PASS" >> "$GITHUB_ENV"
-          fi
-
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Run release unit tests
-        run: ./gradlew testReleaseUnitTest --stacktrace
+      - name: Unit test release + build APK release (unsigned check)
+        run: ./gradlew :app:testReleaseUnitTest :app:lintVitalRelease :app:assembleRelease --no-daemon --stacktrace
 
-      - name: Build Full Signed Release APK
-        run: ./gradlew assembleRelease --stacktrace
+      - name: Simpan laporan tes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: laporan-tes
+          path: app/build/reports/tests/testReleaseUnitTest/
+          if-no-files-found: ignore
 
-      - name: Verify Release APK signature and non-debuggable flag
+  release:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: pocketvps-release
+      cancel-in-progress: false
+    env:
+      GH_REPO: ${{ github.repository }}
+      KEY_ALIAS: pocketvps-release
+      EXPECTED_FPR: "06e63de3fbb331b92ff71750f99095a86b3597e40d75dd374c48f7738405c8a5"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Periksa versi dan kesiapan penandatanganan
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READY: ${{ secrets.POCKETVPS_JKS_B64 != '' && secrets.POCKETVPS_JKS_PASSWORD != '' }}
+        run: |
+          set -euo pipefail
+          version=$(awk '/^[ ]*versionName = / {gsub(/"/,"",$3); print $3}' app/build.gradle.kts)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+          echo "APK=PocketVPS-v$version-release.apk" >> "$GITHUB_ENV"
+
+          if latest_raw=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>/dev/null) && [[ "$latest_raw" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            latest="$latest_raw"
+          else
+            latest=""
+          fi
+          if [[ "$READY" != true ]]; then
+            echo "::warning::Atur POCKETVPS_JKS_B64 dan POCKETVPS_JKS_PASSWORD di Actions Secrets agar rilis otomatis ter-sign dan terbit ke GitHub Releases (lihat docs/KEYS.md)."
+            exit 0
+          fi
+          if [[ -n "$latest" && "$latest" == "v$version" ]]; then
+            echo "Versi $latest sudah terbit."
+            exit 0
+          fi
+          if [[ -n "$latest" ]]; then
+            test "$(printf '%s\n' "$latest" "v$version" | sort -V | tail -1)" = "v$version"
+          fi
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        if: steps.check.outputs.publish == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK components
+        if: steps.check.outputs.publish == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          APK="app/build/outputs/apk/release/app-release.apk"
-          test -f "$APK"
-          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
-          "$BUILD_TOOLS/apksigner" verify --print-certs "$APK"
-          if "$BUILD_TOOLS/aapt2" dump badging "$APK" | grep -q "application-debuggable"; then
-            echo "ERROR: APK release masih memiliki flag debuggable!" >&2
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n1)"
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Cache Gradle packages
+        if: steps.check.outputs.publish == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Bangun paket rilis (R8 + shrink)
+        if: steps.check.outputs.publish == 'true'
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:lintVitalRelease :app:packageRelease --no-daemon --stacktrace
+
+      - name: Periksa identitas, alignment, dan nomor versi
+        if: steps.check.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ steps.check.outputs.latest }}
+        run: |
+          set -euo pipefail
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          cp app/build/outputs/apk/release/*unsigned.apk unsigned.apk
+          "$bt/zipalign" -c -P 16 4 unsigned.apk
+          "$bt/aapt2" dump badging unsigned.apk > unsigned.txt
+          grep -q "^package: name='com.pocketvps.app' " unsigned.txt
+          grep -F "versionName='${TAG#v}'" unsigned.txt
+          if grep -q "application-debuggable" unsigned.txt; then
+            echo "ERROR: APK release masih debuggable!" >&2
             exit 1
           fi
-          cp "$APK" "app/build/outputs/apk/release/PocketVPS-v1.0.0-release.apk"
-          ls -lh "app/build/outputs/apk/release/PocketVPS-v1.0.0-release.apk"
+          if [[ -n "$PREVIOUS" ]]; then
+            gh release download "$PREVIOUS" -p '*.apk' -O previous.apk
+            "$bt/aapt2" dump badging previous.apk > previous.txt
+            grep -q "^package: name='com.pocketvps.app' " previous.txt
+            code() { awk -F"'" '/^package:/{print $4}' "$1"; }
+            test "$(code unsigned.txt)" -gt "$(code previous.txt)"
+          fi
 
-      - name: Upload Full Release APK
+      - name: Tanda tangani dan cocokkan sidik jari sertifikat
+        if: steps.check.outputs.publish == 'true'
+        env:
+          KEY_DATA: ${{ secrets.POCKETVPS_JKS_B64 }}
+          KEY_PASSWORD: ${{ secrets.POCKETVPS_JKS_PASSWORD }}
+          PREVIOUS: ${{ steps.check.outputs.latest }}
+        run: |
+          set -euo pipefail
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEY_DATA" | base64 --decode > "$key"
+          unset KEY_DATA
+          "$signer" sign \
+            --ks "$key" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEY_PASSWORD \
+            --key-pass env:KEY_PASSWORD \
+            --out "$APK" \
+            unsigned.apk
+          "$signer" verify --print-certs "$APK" > "$APK.cert"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $EXPECTED_FPR" "$APK.cert"
+          if [[ -n "$PREVIOUS" && -f previous.apk ]]; then
+            "$signer" verify --print-certs previous.apk > previous.apk.cert
+            grep -Fx "Signer #1 certificate SHA-256 digest: $EXPECTED_FPR" previous.apk.cert
+          fi
+          sha256sum "$APK" > "$APK.sha256"
+
+      - name: Terbitkan APK dan checksum ke GitHub Releases
+        if: steps.check.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          if gh release view "$TAG" --json isDraft,targetCommitish > release.json 2>/dev/null; then
+            jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' release.json
+          else
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "PocketVPS $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" "$APK" "$APK.sha256" --clobber
+          gh release download "$TAG" -p "$APK" -O check.apk
+          cmp "$APK" check.apk
+          gh release edit "$TAG" --draft=false --latest
+
+      - name: Upload artifact rilis
+        if: steps.check.outputs.publish == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: PocketVPS-release-apk
-          path: app/build/outputs/apk/release/PocketVPS-v1.0.0-release.apk
-
-      - name: Clean up temporary keystore
-        if: always()
-        run: rm -f "$RUNNER_TEMP/pocketvps-release.jks"
+          path: |
+            ${{ env.APK }}
+            ${{ env.APK }}.sha256
