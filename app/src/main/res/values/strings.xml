@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">PocketVPS</string>
+    <string name="notif_channel_name">PocketVPS Server</string>
+    <string name="notif_channel_desc">Menampilkan status server Linux, panel web, SSH, dan tunnel 24/7.</string>
+    <string name="notif_alert_channel_name">PocketVPS Peringatan</string>
+    <string name="notif_alert_channel_desc">Peringatan suhu tinggi atau status baterai saat server aktif.</string>
+</resources>

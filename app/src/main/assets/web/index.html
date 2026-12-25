@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PocketVPS — Web Admin Panel</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="login-screen" class="login-wrap hidden">
+    <div class="login-card">
+      <div class="brand">
+        <div class="brand-icon">&gt;_</div>
+        <div>
+          <h1>PocketVPS</h1>
+          <p class="muted">Rooted Android Linux VPS Panel</p>
+        </div>
+      </div>
+      <form id="login-form">
+        <label for="login-password">Password Admin</label>
+        <input id="login-password" type="password" placeholder="Masukkan password dari tab Settings APK" required autocomplete="current-password" />
+        <div id="login-error" class="error-text hidden"></div>
+        <button type="submit" class="btn primary full">Masuk ke Panel</button>
+      </form>
+      <p class="hint">Lihat password admin di aplikasi Android PocketVPS &rarr; tab <strong>Settings</strong>.</p>
+    </div>
+  </div>
+
+  <div id="app-shell" class="app hidden">
+    <aside class="sidebar">
+      <div class="brand side-brand">
+        <div class="brand-icon">&gt;_</div>
+        <div>
+          <h1>PocketVPS</h1>
+          <span id="side-ip" class="mono muted small">0.0.0.0</span>
+        </div>
+      </div>
+      <nav class="nav">
+        <button class="nav-btn active" data-tab="overview">Overview</button>
+        <button class="nav-btn" data-tab="terminal">Terminal</button>
+        <button class="nav-btn" data-tab="files">File Manager</button>
+        <button class="nav-btn" data-tab="packages">Services &amp; Stack</button>
+        <button class="nav-btn" data-tab="tunnel">Tunnel Publik</button>
+        <button class="nav-btn" data-tab="logs">Logs</button>
+      </nav>
+      <div class="side-footer">
+        <div id="side-status" class="pill ok">Online</div>
+        <button id="logout-btn" class="btn ghost small">Keluar</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h2 id="page-title">Overview</h2>
+          <p id="page-sub" class="muted small">Monitoring realtime &amp; kontrol Linux chroot</p>
+        </div>
+        <div class="top-actions">
+          <span id="busy-badge" class="pill warn hidden">Memproses...</span>
+          <button id="refresh-btn" class="btn ghost small">Refresh</button>
+        </div>
+      </header>
+
+      <!-- Overview -->
+      <section id="tab-overview" class="tab active">
+        <div class="grid stats">
+          <div class="card stat">
+            <span class="label">CPU</span>
+            <div class="big mono" id="stat-cpu">0%</div>
+            <div class="bar"><div id="bar-cpu" class="fill cyan"></div></div>
+            <svg id="spark-cpu" class="spark" viewBox="0 0 120 28" preserveAspectRatio="none"></svg>
+          </div>
+          <div class="card stat">
+            <span class="label">RAM</span>
+            <div class="big mono" id="stat-ram">0 / 0 MB</div>
+            <div class="bar"><div id="bar-ram" class="fill emerald"></div></div>
+            <svg id="spark-ram" class="spark" viewBox="0 0 120 28" preserveAspectRatio="none"></svg>
+          </div>
+          <div class="card stat">
+            <span class="label">Storage</span>
+            <div class="big mono" id="stat-storage">0 / 0 GB</div>
+            <div class="bar"><div id="bar-storage" class="fill blue"></div></div>
+            <div class="muted small" id="stat-rootfs-size">Rootfs: 0 MB</div>
+          </div>
+          <div class="card stat">
+            <span class="label">Baterai &amp; Suhu</span>
+            <div class="big mono" id="stat-bat">0% &bull; 0&deg;C</div>
+            <div class="muted small" id="stat-bat-sub">-</div>
+          </div>
+        </div>
+
+        <div class="grid two">
+          <div class="card">
+            <h3>Status Layanan</h3>
+            <div class="status-list" id="status-pills"></div>
+            <div class="btn-row">
+              <button class="btn primary" data-action="mount">Mount Chroot</button>
+              <button class="btn ghost" data-action="unmount">Unmount</button>
+              <button class="btn ok" data-action="start_ssh">Start SSH</button>
+              <button class="btn danger" data-action="stop_ssh">Stop SSH</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Informasi Host &amp; Akses</h3>
+            <dl class="kv" id="host-info"></dl>
+          </div>
+        </div>
+      </section>
+
+      <!-- Terminal -->
+      <section id="tab-terminal" class="tab">
+        <div class="card">
+          <div class="row-between">
+            <div class="mode-toggle">
+              <button class="chip active" data-mode="chroot">Linux Chroot</button>
+              <button class="chip" data-mode="android">Android Root</button>
+            </div>
+            <button id="term-clear" class="btn ghost small">Bersihkan</button>
+          </div>
+          <div class="quick-cmds">
+            <button class="chip small" data-cmd="uname -a && cat /etc/os-release 2>/dev/null || true">uname</button>
+            <button class="chip small" data-cmd="ip addr || ifconfig">ip addr</button>
+            <button class="chip small" data-cmd="ps aux">ps aux</button>
+            <button class="chip small" data-cmd="df -h">df -h</button>
+            <button class="chip small" data-cmd="free -m">free -m</button>
+            <button class="chip small" data-cmd="ls -la /var/www/html">www</button>
+          </div>
+          <pre id="term-output" class="terminal"></pre>
+          <form id="term-form" class="term-input-row">
+            <span class="prompt mono" id="term-prompt">root@pocketvps:~#</span>
+            <input id="term-input" class="mono" type="text" placeholder="Ketik perintah Linux lalu Enter..." autocomplete="off" />
+            <button type="submit" class="btn primary">Jalankan</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- File Manager -->
+      <section id="tab-files" class="tab">
+        <div class="card">
+          <div class="row-between wrap">
+            <div class="path-bar">
+              <button id="fm-up" class="btn ghost small">&larr; Atas</button>
+              <input id="fm-path" class="mono" type="text" value="/root" />
+              <button id="fm-go" class="btn primary small">Buka</button>
+            </div>
+            <div class="btn-row">
+              <button id="fm-mkdir" class="btn ghost small">+ Folder</button>
+              <label class="btn primary small file-label">
+                Upload File
+                <input id="fm-upload" type="file" hidden />
+              </label>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr><th>Nama</th><th>Ukuran</th><th>Mode</th><th>Aksi</th></tr>
+              </thead>
+              <tbody id="fm-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Packages -->
+      <section id="tab-packages" class="tab">
+        <div id="stack-grid" class="grid two"></div>
+      </section>
+
+      <!-- Tunnel -->
+      <section id="tab-tunnel" class="tab">
+        <div class="grid two">
+          <div class="card">
+            <h3>Cloudflare Tunnel</h3>
+            <p class="muted small">Solusi paling aman untuk akses publik di jaringan Wi-Fi / seluler Indonesia yang terkena CGNAT.</p>
+            <div class="kv-inline">
+              <span>Status:</span> <strong id="tun-status">Nonaktif</strong>
+            </div>
+            <div id="tun-url-box" class="url-box hidden">
+              <span class="muted small">URL Publik:</span>
+              <a id="tun-url" href="#" target="_blank" rel="noopener" class="mono"></a>
+            </div>
+            <div class="form-col">
+              <label for="tun-target">Target Lokal (Quick Tunnel)</label>
+              <input id="tun-target" class="mono" type="text" value="http://127.0.0.1:8080" />
+              <div class="btn-row">
+                <button class="btn ghost" data-action="install_cloudflared">Pasang cloudflared</button>
+                <button id="btn-quick-tun" class="btn primary">Start Quick Tunnel</button>
+                <button class="btn danger" data-action="stop_tunnel">Stop</button>
+              </div>
+            </div>
+            <hr class="sep" />
+            <div class="form-col">
+              <label for="tun-token">Named Tunnel Token (Custom Domain)</label>
+              <input id="tun-token" class="mono" type="password" placeholder="eyJhIjoi..." />
+              <button id="btn-named-tun" class="btn ok">Start Named Tunnel</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Alternatif: Tailscale &amp; Ngrok</h3>
+            <div class="kv-inline"><span>Tailscale:</span> <strong id="ts-status">-</strong></div>
+            <div class="kv-inline"><span>Ngrok:</span> <strong id="ng-status">-</strong></div>
+            <p class="muted small">Gunakan Tailscale untuk SSH privat antar HP &amp; laptop tanpa membuka port ke publik. Untuk Quick Expose port HTTP/TCP sementara:</p>
+            <pre class="code-box"># Contoh Tailscale userspace di chroot:
+apk add tailscale
+tailscaled --tun=userspace-networking &amp;
+tailscale up
+
+# Contoh expose SSH via Ngrok:
+ngrok tcp 2222</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- Logs -->
+      <section id="tab-logs" class="tab">
+        <div class="card">
+          <div class="row-between">
+            <h3>System Logs</h3>
+            <button id="logs-clear" class="btn ghost small">Bersihkan Log</button>
+          </div>
+          <pre id="logs-output" class="terminal logs"></pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Editor Modal -->
+  <div id="editor-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="row-between">
+        <h3 id="editor-title" class="mono">Edit File</h3>
+        <button id="editor-close" class="btn ghost small">Tutup</button>
+      </div>
+      <textarea id="editor-text" class="editor mono" spellcheck="false"></textarea>
+      <div class="btn-row end">
+        <button id="editor-save" class="btn primary">Simpan Perubahan</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

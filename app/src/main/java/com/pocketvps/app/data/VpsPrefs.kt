@@ -1,0 +1,127 @@
+package com.pocketvps.app.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import java.security.SecureRandom
+
+class VpsPrefs(context: Context) {
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    init {
+        if (prefs.getString(KEY_ADMIN_PASSWORD, null).isNullOrBlank()) {
+            prefs.edit().putString(KEY_ADMIN_PASSWORD, generateStrongPassword(14)).apply()
+        }
+        if (prefs.getString(KEY_SSH_ROOT_PASSWORD, null).isNullOrBlank()) {
+            prefs.edit().putString(KEY_SSH_ROOT_PASSWORD, generateStrongPassword(16)).apply()
+        }
+    }
+
+    var webPort: Int
+        get() = prefs.getInt(KEY_WEB_PORT, 8080).coerceIn(1024, 65535)
+        set(value) = prefs.edit().putInt(KEY_WEB_PORT, value.coerceIn(1024, 65535)).apply()
+
+    var sshPort: Int
+        get() = prefs.getInt(KEY_SSH_PORT, 2222).coerceIn(1, 65535)
+        set(value) = prefs.edit().putInt(KEY_SSH_PORT, value.coerceIn(1, 65535)).apply()
+
+    var bindAllInterfaces: Boolean
+        get() = prefs.getBoolean(KEY_BIND_ALL, true)
+        set(value) = prefs.edit().putBoolean(KEY_BIND_ALL, value).apply()
+
+    var adminPassword: String
+        get() = prefs.getString(KEY_ADMIN_PASSWORD, "") ?: ""
+        set(value) {
+            if (value.isNotBlank()) {
+                prefs.edit().putString(KEY_ADMIN_PASSWORD, value.trim()).apply()
+            }
+        }
+
+    var sshRootPassword: String
+        get() = prefs.getString(KEY_SSH_ROOT_PASSWORD, "") ?: ""
+        set(value) {
+            if (value.isNotBlank()) {
+                prefs.edit().putString(KEY_SSH_ROOT_PASSWORD, value.trim()).apply()
+            }
+        }
+
+    var sshAuthorizedKey: String
+        get() = prefs.getString(KEY_SSH_AUTH_KEY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_SSH_AUTH_KEY, value.trim()).apply()
+
+    var autoStartBoot: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_START_BOOT, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_START_BOOT, value).apply()
+
+    var autoMountOnStart: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_MOUNT, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_MOUNT, value).apply()
+
+    var autoStartSshOnStart: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_START_SSH, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_START_SSH, value).apply()
+
+    var bindSdcard: Boolean
+        get() = prefs.getBoolean(KEY_BIND_SDCARD, false)
+        set(value) = prefs.edit().putBoolean(KEY_BIND_SDCARD, value).apply()
+
+    var wakeLockEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WAKELOCK, true)
+        set(value) = prefs.edit().putBoolean(KEY_WAKELOCK, value).apply()
+
+    var wifiLockEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WIFILOCK, true)
+        set(value) = prefs.edit().putBoolean(KEY_WIFILOCK, value).apply()
+
+    var thermalLimitC: Float
+        get() = prefs.getFloat(KEY_THERMAL_LIMIT, 44f).coerceIn(35f, 60f)
+        set(value) = prefs.edit().putFloat(KEY_THERMAL_LIMIT, value.coerceIn(35f, 60f)).apply()
+
+    var cloudflareToken: String
+        get() = prefs.getString(KEY_CF_TOKEN, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CF_TOKEN, value.trim()).apply()
+
+    var tunnelTargetUrl: String
+        get() = prefs.getString(KEY_TUNNEL_TARGET, "http://127.0.0.1:$webPort") ?: "http://127.0.0.1:$webPort"
+        set(value) = prefs.edit().putString(KEY_TUNNEL_TARGET, value.trim().ifBlank { "http://127.0.0.1:$webPort" }).apply()
+
+    var wasRunningBeforeShutdown: Boolean
+        get() = prefs.getBoolean(KEY_WAS_RUNNING, false)
+        set(value) = prefs.edit().putBoolean(KEY_WAS_RUNNING, value).apply()
+
+    var customRootfsUrl: String
+        get() = prefs.getString(KEY_CUSTOM_ROOTFS_URL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CUSTOM_ROOTFS_URL, value.trim()).apply()
+
+    companion object {
+        private const val PREFS_NAME = "pocketvps_prefs"
+        private const val KEY_WEB_PORT = "web_port"
+        private const val KEY_SSH_PORT = "ssh_port"
+        private const val KEY_BIND_ALL = "bind_all"
+        private const val KEY_ADMIN_PASSWORD = "admin_password"
+        private const val KEY_SSH_ROOT_PASSWORD = "ssh_root_password"
+        private const val KEY_SSH_AUTH_KEY = "ssh_auth_key"
+        private const val KEY_AUTO_START_BOOT = "auto_start_boot"
+        private const val KEY_AUTO_MOUNT = "auto_mount"
+        private const val KEY_AUTO_START_SSH = "auto_start_ssh"
+        private const val KEY_BIND_SDCARD = "bind_sdcard"
+        private const val KEY_WAKELOCK = "wakelock"
+        private const val KEY_WIFILOCK = "wifilock"
+        private const val KEY_THERMAL_LIMIT = "thermal_limit"
+        private const val KEY_CF_TOKEN = "cf_token"
+        private const val KEY_TUNNEL_TARGET = "tunnel_target"
+        private const val KEY_WAS_RUNNING = "was_running"
+        private const val KEY_CUSTOM_ROOTFS_URL = "custom_rootfs_url"
+
+        private const val PASSWORD_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+        private val random = SecureRandom()
+
+        fun generateStrongPassword(length: Int = 14): String {
+            return buildString(length) {
+                repeat(length) {
+                    append(PASSWORD_CHARS[random.nextInt(PASSWORD_CHARS.length)])
+                }
+            }
+        }
+    }
+}

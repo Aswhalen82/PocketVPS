@@ -1,0 +1,37 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Server rack bars -->
+    <path
+        android:fillColor="#1E293B"
+        android:strokeColor="#22D3EE"
+        android:strokeWidth="2.5"
+        android:pathData="M30,30 h48 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-48 a4,4 0 0 1 -4,-4 v-10 a4,4 0 0 1 4,-4 z" />
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M36,39 m-3,0 a3,3 0 1 0 6,0 a3,3 0 1 0 -6,0" />
+    <path
+        android:fillColor="#22D3EE"
+        android:pathData="M46,37 h26 v4 h-26 z" />
+
+    <path
+        android:fillColor="#1E293B"
+        android:strokeColor="#22D3EE"
+        android:strokeWidth="2.5"
+        android:pathData="M30,52 h48 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-48 a4,4 0 0 1 -4,-4 v-10 a4,4 0 0 1 4,-4 z" />
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M36,61 m-3,0 a3,3 0 1 0 6,0 a3,3 0 1 0 -6,0" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M46,59 h20 v4 h-20 z" />
+
+    <!-- Terminal prompt underline -->
+    <path
+        android:strokeColor="#10B981"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M34,78 l6,4 l-6,4 M44,86 h12" />
+</vector>
