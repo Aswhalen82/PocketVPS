@@ -6,6 +6,7 @@ import android.os.Build
 import com.pocketvps.app.data.LogStore
 import com.pocketvps.app.data.VpsPrefs
 import com.pocketvps.app.model.AlpineReleaseInfo
+import com.pocketvps.app.model.DistroPreset
 import com.pocketvps.app.model.PackageStack
 import com.pocketvps.app.model.RootfsInfo
 import com.pocketvps.app.model.ShellResult
@@ -23,10 +24,8 @@ class ChrootManager(
     private val logs: LogStore,
 ) {
 
-    fun detectAlpineArch(): String {
-        val abi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty()
-        return mapAbiToAlpineArch(abi)
-    }
+    fun detectAlpineArch(): String = mapAbiToAlpineArch(Build.SUPPORTED_ABIS.firstOrNull().orEmpty())
+    fun detectDebianArch(): String = mapAbiToDebianArch(Build.SUPPORTED_ABIS.firstOrNull().orEmpty())
 
     fun detectCloudflaredArch(): String {
         return when (detectAlpineArch()) {
@@ -57,8 +56,9 @@ class ChrootManager(
                 elif [ -f "${'$'}ROOTFS/etc/alpine-release" ]; then
                     echo "DISTRO=Alpine Linux $(cat "${'$'}ROOTFS/etc/alpine-release")"
                 fi
-                if [ -x "${'$'}ROOTFS/usr/sbin/sshd" ]; then echo "SSH_BIN=1"; else echo "SSH_BIN=0"; fi
-                if [ -x "${'$'}ROOTFS/usr/local/bin/cloudflared" ] || [ -x "${'$'}ROOTFS/usr/bin/cloudflared" ]; then echo "CFD_BIN=1"; else echo "CFD_BIN=0"; fi
+                if [ -d "${'$'}ROOTFS" ]; then
+                    du -sm "${'$'}ROOTFS" 2>/dev/null | awk '{print "SIZE_MB=" ${'$'}1}'
+                fi
                 SSHPID=""
                 if [ -f "${'$'}ROOTFS/run/sshd.pid" ]; then
                     P=$(cat "${'$'}ROOTFS/run/sshd.pid" 2>/dev/null)
@@ -83,64 +83,184 @@ class ChrootManager(
                     fi
                 done
                 echo "NGINX=${'$'}NGINX"
-                if [ -d "${'$'}ROOTFS" ]; then
-                    du -sm "${'$'}ROOTFS" 2>/dev/null | awk '{print "SIZE_MB=" ${'$'}1}'
-                fi
             """.trimIndent(),
             timeoutSec = 20,
         )
 
         val map = parseKeyValues(check.stdout)
+        val installed = map["INSTALLED"] == "1"
+        val mounted = map["MOUNTED"] == "1"
+
+        var pkgManager = "apk"
+        var sshInstalled = false
+        var cfdInstalled = false
+        var pm2Installed = false
+        val installedStacks = mutableMapOf<String, String>()
+
+        // Detect binaries & versions strictly INSIDE chroot to avoid host-side broken symlink issues
+        if (installed) {
+            val probe = execInChroot(
+                command = """
+                    if command -v apk >/dev/null 2>&1; then echo "PKG=apk";
+                    elif command -v apt-get >/dev/null 2>&1; then echo "PKG=apt";
+                    elif command -v pacman >/dev/null 2>&1; then echo "PKG=pacman";
+                    else echo "PKG=unknown"; fi
+
+                    command -v sshd >/dev/null 2>&1 && echo "SSH_BIN=1" || echo "SSH_BIN=0"
+                    command -v cloudflared >/dev/null 2>&1 && echo "CFD_BIN=1" || echo "CFD_BIN=0"
+                    command -v pm2 >/dev/null 2>&1 && echo "PM2_BIN=1" || echo "PM2_BIN=0"
+
+                    if command -v nginx >/dev/null 2>&1; then
+                        V=$(nginx -v 2>&1 | sed 's/.*\///' | head -n1)
+                        echo "STK_web=${'$'}{V:-terpasang}"
+                    fi
+                    if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+                        echo "STK_node=$(node -v 2>/dev/null || echo terpasang)"
+                    fi
+                    if command -v python3 >/dev/null 2>&1 && (command -v pip3 >/dev/null 2>&1 || python3 -m pip --version >/dev/null 2>&1); then
+                        echo "STK_python=$(python3 --version 2>&1 | awk '{print ${'$'}2}' || echo terpasang)"
+                    fi
+                    if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 && command -v pm2 >/dev/null 2>&1; then
+                        echo "STK_pm2=pm2 $(pm2 -v 2>/dev/null | tail -n1 || echo ok)"
+                    fi
+                    if command -v node >/dev/null 2>&1 && command -v ffmpeg >/dev/null 2>&1 && command -v git >/dev/null 2>&1 && command -v pm2 >/dev/null 2>&1; then
+                        echo "STK_wabot=Node $(node -v 2>/dev/null) + FFmpeg"
+                    fi
+                    if command -v php >/dev/null 2>&1 || command -v php83 >/dev/null 2>&1; then
+                        PV=$( (php -v 2>/dev/null || php83 -v 2>/dev/null) | head -n1 | awk '{print ${'$'}2}')
+                        echo "STK_php=${'$'}{PV:-terpasang}"
+                    fi
+                    if command -v git >/dev/null 2>&1 && command -v gcc >/dev/null 2>&1 && command -v make >/dev/null 2>&1; then
+                        GV=$(git --version 2>/dev/null | awk '{print ${'$'}3}')
+                        echo "STK_dev=git ${'$'}{GV:-ok}"
+                    fi
+                    if command -v sqlite3 >/dev/null 2>&1 && command -v redis-server >/dev/null 2>&1; then
+                        RV=$(redis-server --version 2>/dev/null | awk '{for(i=1;i<=NF;i++) if(${'$'}i~/^v=/){print ${'$'}i}}' | head -n1)
+                        echo "STK_db=redis ${'$'}{RV:-ok}"
+                    fi
+                    if command -v go >/dev/null 2>&1; then
+                        echo "STK_go=$(go version 2>/dev/null | awk '{print ${'$'}3}' || echo terpasang)"
+                    fi
+                """.trimIndent(),
+                timeoutSec = 20,
+            )
+            if (probe.isSuccess) {
+                val pmap = parseKeyValues(probe.stdout)
+                pkgManager = pmap["PKG"].orEmpty().ifBlank { "apk" }
+                sshInstalled = pmap["SSH_BIN"] == "1"
+                cfdInstalled = pmap["CFD_BIN"] == "1"
+                pm2Installed = pmap["PM2_BIN"] == "1"
+                pmap.forEach { (k, v) ->
+                    if (k.startsWith("STK_") && v.isNotBlank()) {
+                        installedStacks[k.removePrefix("STK_")] = v
+                    }
+                }
+            }
+        }
+
         RootfsInfo(
-            installed = map["INSTALLED"] == "1",
-            mounted = map["MOUNTED"] == "1",
+            installed = installed,
+            mounted = mounted,
             distro = map["DISTRO"].orEmpty().ifBlank {
-                if (map["INSTALLED"] == "1") "Linux Chroot" else "Belum terpasang"
+                if (installed) "Linux Chroot" else "Belum terpasang"
             },
+            pkgManager = pkgManager,
             arch = detectAlpineArch(),
             path = ROOTFS_DIR,
             sizeMb = map["SIZE_MB"]?.toLongOrNull() ?: 0L,
-            sshInstalled = map["SSH_BIN"] == "1",
+            sshInstalled = sshInstalled,
             sshRunning = !map["SSH_PID"].isNullOrBlank(),
             sshPid = map["SSH_PID"]?.toIntOrNull(),
             nginxRunning = map["NGINX"] == "1",
-            cloudflaredInstalled = map["CFD_BIN"] == "1",
+            cloudflaredInstalled = cfdInstalled,
+            pm2Installed = pm2Installed,
+            installedStacks = installedStacks,
         )
     }
 
     suspend fun fetchLatestAlpineRelease(arch: String = detectAlpineArch()): AlpineReleaseInfo =
         withContext(Dispatchers.IO) {
             val yamlUrl = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/$arch/latest-releases.yaml"
-            val conn = (URL(yamlUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 20_000
-                requestMethod = "GET"
-            }
-            try {
-                if (conn.responseCode !in 200..299) {
-                    throw IllegalStateException("HTTP ${conn.responseCode} saat mengambil daftar Alpine Linux")
-                }
-                val yamlText = conn.inputStream.bufferedReader().use { it.readText() }
-                parseAlpineMiniRootfsYaml(yamlText, arch)
-                    ?: throw IllegalStateException("Entry alpine-minirootfs untuk arch $arch tidak ditemukan")
-            } finally {
-                conn.disconnect()
-            }
+            val yamlText = httpGetText(yamlUrl)
+            parseAlpineMiniRootfsYaml(yamlText, arch)
+                ?: throw IllegalStateException("Entry alpine-minirootfs untuk arch $arch tidak ditemukan")
         }
 
-    suspend fun installAlpineLatest(
+    suspend fun fetchUbuntuBaseRelease(arch: String = detectDebianArch()): AlpineReleaseInfo =
+        withContext(Dispatchers.IO) {
+            val sumsUrl = "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/SHA256SUMS"
+            val text = httpGetText(sumsUrl)
+            parseUbuntuBaseSha256Sums(text, arch)
+                ?: throw IllegalStateException("Image Ubuntu 24.04 base untuk arch $arch tidak ditemukan")
+        }
+
+    suspend fun fetchLxcRelease(distroPath: String, displayName: String, arch: String = detectDebianArch()): AlpineReleaseInfo =
+        withContext(Dispatchers.IO) {
+            val baseUrl = "https://images.linuxcontainers.org/images/$distroPath/$arch/default/"
+            val listing = httpGetText(baseUrl)
+            val latestDir = parseLatestLxcTimestamp(listing)
+                ?: throw IllegalStateException("Tidak menemukan build terbaru untuk $displayName ($arch)")
+            val dirUrl = "$baseUrl$latestDir/"
+            val shaText = runCatching { httpGetText("${dirUrl}SHA256SUMS") }.getOrDefault("")
+            val sha256 = parseGenericSha256Sums(shaText, "rootfs.tar.xz")
+            AlpineReleaseInfo(
+                version = latestDir,
+                arch = arch,
+                fileName = "${distroPath.replace('/', '-')}-rootfs.tar.xz",
+                downloadUrl = "${dirUrl}rootfs.tar.xz",
+                sizeBytes = 0L,
+                sha256 = sha256,
+            )
+        }
+
+    suspend fun installDistro(
+        distroId: String,
         busyboxPath: String = "",
         onProgress: (Float, String) -> Unit,
         onLine: (String) -> Unit = {},
     ): ShellResult = withContext(Dispatchers.IO) {
         try {
-            val arch = detectAlpineArch()
-            onProgress(0.05f, "Mencari rilis Alpine Linux terbaru ($arch)...")
-            onLine("==> [1/4] Mengambil metadata Alpine Linux ($arch)...")
-            val release = fetchLatestAlpineRelease(arch)
-            onLine("OK: Ditemukan Alpine ${release.version} (${release.sizeBytes / 1024} KB)")
-            logs.info(TAG, "Ditemukan Alpine ${release.version} (${release.sizeBytes / 1024} KB)")
+            val release = when (distroId) {
+                "alpine" -> {
+                    val arch = detectAlpineArch()
+                    onProgress(0.05f, "Mencari Alpine Linux terbaru ($arch)...")
+                    onLine("==> [1/4] Mengambil metadata Alpine Linux ($arch)...")
+                    fetchLatestAlpineRelease(arch)
+                }
+                "ubuntu24" -> {
+                    val arch = detectDebianArch()
+                    onProgress(0.05f, "Mencari Ubuntu 24.04 LTS ($arch)...")
+                    onLine("==> [1/4] Mengambil metadata Ubuntu 24.04 LTS Base ($arch)...")
+                    fetchUbuntuBaseRelease(arch)
+                }
+                "debian12" -> {
+                    val arch = detectDebianArch()
+                    onProgress(0.05f, "Mencari Debian 12 Bookworm ($arch)...")
+                    onLine("==> [1/4] Mengambil metadata Debian 12 Bookworm ($arch)...")
+                    fetchLxcRelease("debian/bookworm", "Debian 12", arch)
+                }
+                "debian13" -> {
+                    val arch = detectDebianArch()
+                    onProgress(0.05f, "Mencari Debian 13 Trixie ($arch)...")
+                    onLine("==> [1/4] Mengambil metadata Debian 13 Trixie ($arch)...")
+                    fetchLxcRelease("debian/trixie", "Debian 13", arch)
+                }
+                "kali" -> {
+                    val arch = detectDebianArch()
+                    onProgress(0.05f, "Mencari Kali Linux terbaru ($arch)...")
+                    onLine("==> [1/4] Mengambil metadata Kali Linux ($arch)...")
+                    fetchLxcRelease("kali/current", "Kali Linux", arch)
+                }
+                "arch" -> {
+                    val arch = detectDebianArch()
+                    onProgress(0.05f, "Mencari Arch Linux terbaru ($arch)...")
+                    onLine("==> [1/4] Mengambil metadata Arch Linux ($arch)...")
+                    fetchLxcRelease("archlinux/current", "Arch Linux", arch)
+                }
+                else -> return@withContext ShellResult(-1, "", "Distro tidak dikenal: $distroId")
+            }
 
+            onLine("OK: Ditemukan ${release.fileName} (${release.version})")
             val cacheFile = File(context.cacheDir, release.fileName)
             onLine("==> [2/4] Mengunduh ${release.downloadUrl}")
             var lastReportedPct = -10
@@ -152,18 +272,21 @@ class ChrootManager(
                 onProgress = { p ->
                     val pct = (p * 100).toInt()
                     onProgress(0.05f + p * 0.55f, "Mengunduh ${release.fileName} ($pct%)")
-                    if (pct >= lastReportedPct + 25 || pct == 100) {
+                    if (pct >= lastReportedPct + 20 || pct == 100) {
                         lastReportedPct = pct
                         onLine("Download: $pct%")
                     }
                 },
             )
-            onLine("OK: Checksum SHA-256 terverifikasi")
-            logs.ok(TAG, "Unduhan selesai & checksum SHA-256 terverifikasi")
+            if (release.sha256.isNotBlank()) {
+                onLine("OK: Checksum SHA-256 terverifikasi")
+            } else {
+                onLine("OK: Unduhan selesai (${cacheFile.length() / (1024 * 1024)} MB)")
+            }
 
             onProgress(0.65f, "Mengekstrak rootfs ke $ROOTFS_DIR...")
-            onLine("==> [3/4] Mengekstrak rootfs ke $ROOTFS_DIR...")
-            val result = extractTarballToRootfs(cacheFile.absolutePath, busyboxPath, onLine)
+            onLine("==> [3/4] Mengekstrak rootfs (menggantikan rootfs lama jika ada)...")
+            val result = extractTarballToRootfs(cacheFile.absolutePath, busyboxPath, cleanOld = true, onLine = onLine)
             cacheFile.delete()
             if (!result.isSuccess) {
                 onLine("ERROR: Gagal ekstrak rootfs: ${result.combined}")
@@ -171,19 +294,25 @@ class ChrootManager(
                 return@withContext result
             }
 
-            onProgress(0.90f, "Konfigurasi DNS, hosts, repository main+community...")
-            onLine("==> [4/4] Konfigurasi DNS, hosts, grup jaringan Android & repository Alpine...")
+            onProgress(0.90f, "Konfigurasi DNS, hosts, package manager...")
+            onLine("==> [4/4] Konfigurasi DNS, hosts, grup jaringan Android & package manager...")
             configureBaseSystem()
-            onProgress(1.0f, "Alpine Linux ${release.version} siap digunakan!")
-            onLine("OK: Alpine Linux ${release.version} terpasang!")
-            logs.ok(TAG, "Alpine Linux ${release.version} berhasil dipasang")
-            ShellResult(0, "Alpine Linux ${release.version} terpasang di $ROOTFS_DIR", "")
+            onProgress(1.0f, "${release.fileName} siap digunakan!")
+            onLine("OK: Distro $distroId (${release.version}) berhasil dipasang!")
+            logs.ok(TAG, "Distro $distroId berhasil dipasang")
+            ShellResult(0, "Distro $distroId terpasang di $ROOTFS_DIR", "")
         } catch (e: Exception) {
-            onLine("ERROR: ${e.message ?: "Gagal memasang Alpine Linux"}")
-            logs.error(TAG, "Gagal memasang Alpine: ${e.message}")
-            ShellResult(-1, "", e.message ?: "Gagal memasang Alpine Linux")
+            onLine("ERROR: ${e.message ?: "Gagal memasang distro $distroId"}")
+            logs.error(TAG, "Gagal memasang $distroId: ${e.message}")
+            ShellResult(-1, "", e.message ?: "Gagal memasang distro")
         }
     }
+
+    suspend fun installAlpineLatest(
+        busyboxPath: String = "",
+        onProgress: (Float, String) -> Unit,
+        onLine: (String) -> Unit = {},
+    ): ShellResult = installDistro("alpine", busyboxPath, onProgress, onLine)
 
     suspend fun installFromCustomUrl(
         urlStr: String,
@@ -209,7 +338,7 @@ class ChrootManager(
                 onProgress = { p ->
                     val pct = (p * 100).toInt()
                     onProgress(p * 0.6f, "Mengunduh rootfs ($pct%)")
-                    if (pct >= lastPct + 25 || pct == 100) {
+                    if (pct >= lastPct + 20 || pct == 100) {
                         lastPct = pct
                         onLine("Download: $pct%")
                     }
@@ -217,7 +346,7 @@ class ChrootManager(
             )
             onProgress(0.7f, "Mengekstrak $fileName...")
             onLine("==> [2/3] Mengekstrak $fileName...")
-            val result = extractTarballToRootfs(cacheFile.absolutePath, busyboxPath, onLine)
+            val result = extractTarballToRootfs(cacheFile.absolutePath, busyboxPath, cleanOld = true, onLine = onLine)
             cacheFile.delete()
             if (result.isSuccess) {
                 onLine("==> [3/3] Konfigurasi dasar sistem...")
@@ -243,7 +372,14 @@ class ChrootManager(
         try {
             onProgress(0.1f, "Menyalin file rootfs ke cache...")
             onLine("==> [1/3] Menyalin file rootfs lokal ke cache...")
-            val cacheFile = File(context.cacheDir, "imported-rootfs.tar.gz")
+            val uriName = uri.lastPathSegment?.lowercase().orEmpty()
+            val ext = when {
+                uriName.endsWith(".tar.xz") || uriName.endsWith(".txz") -> ".tar.xz"
+                uriName.endsWith(".tar.bz2") || uriName.endsWith(".tbz2") -> ".tar.bz2"
+                uriName.endsWith(".tar") -> ".tar"
+                else -> ".tar.gz"
+            }
+            val cacheFile = File(context.cacheDir, "imported-rootfs$ext")
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(cacheFile).use { output ->
                     input.copyTo(output, bufferSize = 64 * 1024)
@@ -255,7 +391,7 @@ class ChrootManager(
 
             onProgress(0.55f, "Mengekstrak rootfs...")
             onLine("==> [2/3] Mengekstrak arsip (${cacheFile.length() / 1024} KB)...")
-            val result = extractTarballToRootfs(cacheFile.absolutePath, busyboxPath, onLine)
+            val result = extractTarballToRootfs(cacheFile.absolutePath, busyboxPath, cleanOld = true, onLine = onLine)
             cacheFile.delete()
             if (result.isSuccess) {
                 onLine("==> [3/3] Konfigurasi dasar sistem...")
@@ -275,49 +411,75 @@ class ChrootManager(
     private suspend fun extractTarballToRootfs(
         archivePath: String,
         busyboxPath: String,
+        cleanOld: Boolean = false,
         onLine: (String) -> Unit = {},
     ): ShellResult {
         unmount()
         val tarBin = if (busyboxPath.isNotBlank()) "${RootShell.shellQuote(busyboxPath)} tar" else "tar"
+        val xzBin = if (busyboxPath.isNotBlank()) "${RootShell.shellQuote(busyboxPath)} xz" else "xz"
         val lower = archivePath.lowercase()
-        val extractFlags = when {
-            lower.endsWith(".tar.xz") || lower.endsWith(".txz") -> "-xJf"
-            lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") -> "-xjf"
-            lower.endsWith(".tar") -> "-xf"
-            else -> "-xzf"
+        val qArchive = RootShell.shellQuote(archivePath)
+        val qRootfs = RootShell.shellQuote(ROOTFS_DIR)
+        val extractCmd = when {
+            lower.endsWith(".tar.xz") || lower.endsWith(".txz") -> """
+                if $xzBin -dc $qArchive 2>/dev/null | $tarBin -xf - -C $qRootfs 2>&1; then
+                    true
+                elif command -v xz >/dev/null 2>&1 && xz -dc $qArchive | tar -xf - -C $qRootfs 2>&1; then
+                    true
+                elif $tarBin -xJf $qArchive -C $qRootfs 2>&1; then
+                    true
+                elif tar -xJf $qArchive -C $qRootfs 2>&1; then
+                    true
+                else
+                    echo "ERROR: Perangkat tidak memiliki utilitas xz untuk mengekstrak .tar.xz. Coba Ubuntu 24.04 (.tar.gz) atau Alpine (.tar.gz), atau pasang BusyBox dengan dukungan xz." >&2
+                    exit 1
+                fi
+            """.trimIndent()
+            lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") ->
+                "$tarBin -xjf $qArchive -C $qRootfs 2>&1 || tar -xjf $qArchive -C $qRootfs 2>&1"
+            lower.endsWith(".tar") ->
+                "$tarBin -xf $qArchive -C $qRootfs 2>&1 || tar -xf $qArchive -C $qRootfs 2>&1"
+            else ->
+                "$tarBin -xzf $qArchive -C $qRootfs 2>&1 || tar -xzf $qArchive -C $qRootfs 2>&1"
         }
+
+        val cleanCmd = if (cleanOld) {
+            "rm -rf $qRootfs"
+        } else {
+            "true"
+        }
+
         val script = """
             set -e
-            mkdir -p ${RootShell.shellQuote(BASE_DIR)} ${RootShell.shellQuote(ROOTFS_DIR)}
-            chmod 755 ${RootShell.shellQuote(BASE_DIR)} ${RootShell.shellQuote(ROOTFS_DIR)}
-            echo "Menjalankan: $tarBin $extractFlags ..."
-            $tarBin $extractFlags ${RootShell.shellQuote(archivePath)} -C ${RootShell.shellQuote(ROOTFS_DIR)} 2>&1 || \
-                tar $extractFlags ${RootShell.shellQuote(archivePath)} -C ${RootShell.shellQuote(ROOTFS_DIR)} 2>&1
-            mkdir -p ${RootShell.shellQuote(ROOTFS_DIR)}/proc \
-                     ${RootShell.shellQuote(ROOTFS_DIR)}/sys \
-                     ${RootShell.shellQuote(ROOTFS_DIR)}/dev/pts \
-                     ${RootShell.shellQuote(ROOTFS_DIR)}/dev/shm \
-                     ${RootShell.shellQuote(ROOTFS_DIR)}/tmp \
-                     ${RootShell.shellQuote(ROOTFS_DIR)}/var/tmp \
-                     ${RootShell.shellQuote(ROOTFS_DIR)}/var/cache/apk \
-                     ${RootShell.shellQuote(ROOTFS_DIR)}/run/sshd \
-                     ${RootShell.shellQuote(ROOTFS_DIR)}/run/nginx \
-                     ${RootShell.shellQuote(ROOTFS_DIR)}/etc/pocketvps \
-                     ${RootShell.shellQuote(ROOTFS_DIR)}/mnt/sdcard \
-                     ${RootShell.shellQuote(ROOTFS_DIR)}/var/www/html
-            chmod 1777 ${RootShell.shellQuote(ROOTFS_DIR)}/tmp \
-                       ${RootShell.shellQuote(ROOTFS_DIR)}/var/tmp \
-                       ${RootShell.shellQuote(ROOTFS_DIR)}/dev/shm
-            chmod 755 ${RootShell.shellQuote(ROOTFS_DIR)}
+            mkdir -p ${RootShell.shellQuote(BASE_DIR)}
+            $cleanCmd
+            mkdir -p $qRootfs
+            chmod 755 ${RootShell.shellQuote(BASE_DIR)} $qRootfs
+            $extractCmd
+            mkdir -p $qRootfs/proc \
+                     $qRootfs/sys \
+                     $qRootfs/dev/pts \
+                     $qRootfs/dev/shm \
+                     $qRootfs/tmp \
+                     $qRootfs/var/tmp \
+                     $qRootfs/var/cache/apk \
+                     $qRootfs/run/sshd \
+                     $qRootfs/run/nginx \
+                     $qRootfs/etc/pocketvps \
+                     $qRootfs/mnt/sdcard \
+                     $qRootfs/var/www/html \
+                     $qRootfs/var/www/apps
+            chmod 1777 $qRootfs/tmp $qRootfs/var/tmp $qRootfs/dev/shm
+            chmod 755 $qRootfs
             echo "Ekstraksi selesai."
         """.trimIndent()
-        return RootShell.execStreaming(script, timeoutSec = 300, onLine = onLine)
+        return RootShell.execStreaming(script, timeoutSec = 360, onLine = onLine)
     }
 
     private suspend fun configureBaseSystem() {
         val script = """
             ROOTFS=${RootShell.shellQuote(ROOTFS_DIR)}
-            mkdir -p "${'$'}ROOTFS/etc" "${'$'}ROOTFS/etc/pocketvps" "${'$'}ROOTFS/etc/apk"
+            mkdir -p "${'$'}ROOTFS/etc" "${'$'}ROOTFS/etc/pocketvps" "${'$'}ROOTFS/etc/apk" "${'$'}ROOTFS/etc/apt/apt.conf.d"
             cat > "${'$'}ROOTFS/etc/resolv.conf" <<'EOF'
 nameserver 1.1.1.1
 nameserver 8.8.8.8
@@ -329,6 +491,7 @@ EOF
 ::1       localhost pocketvps
 EOF
             echo "pocketvps" > "${'$'}ROOTFS/etc/hostname"
+            # Alpine repo defaults (main + community over HTTP to avoid missing ca-certificates issues)
             if [ -f "${'$'}ROOTFS/etc/alpine-release" ]; then
                 VER=$(cat "${'$'}ROOTFS/etc/alpine-release" | tr -d '[:space:]')
                 BRANCH="v$(echo "${'$'}VER" | cut -d. -f1,2)"
@@ -337,8 +500,21 @@ http://dl-cdn.alpinelinux.org/alpine/${'$'}BRANCH/main
 http://dl-cdn.alpinelinux.org/alpine/${'$'}BRANCH/community
 EOF
             fi
+            # Debian / Ubuntu / Kali: disable apt sandbox drop to _apt (Android paranoid network blocks _apt without GID 3003!)
+            if [ -d "${'$'}ROOTFS/etc/apt" ]; then
+                cat > "${'$'}ROOTFS/etc/apt/apt.conf.d/99pocketvps" <<'EOF'
+APT::Sandbox::User "root";
+Acquire::Retries "3";
+Acquire::http::Timeout "30";
+EOF
+            fi
+            # Arch Linux: disable Landlock sandbox on Android kernels
+            if [ -f "${'$'}ROOTFS/etc/pacman.conf" ]; then
+                grep -q '^DisableSandbox' "${'$'}ROOTFS/etc/pacman.conf" || sed -i '/^\[options\]/a DisableSandbox' "${'$'}ROOTFS/etc/pacman.conf" 2>/dev/null || true
+            fi
+            # Android paranoid networking groups
             if [ -f "${'$'}ROOTFS/etc/group" ]; then
-                grep -q ':3003:' "${'$'}ROOTFS/etc/group" || echo "aid_inet:x:3003:root" >> "${'$'}ROOTFS/etc/group"
+                grep -q ':3003:' "${'$'}ROOTFS/etc/group" || echo "aid_inet:x:3003:root,_apt,nobody" >> "${'$'}ROOTFS/etc/group"
                 grep -q ':3004:' "${'$'}ROOTFS/etc/group" || echo "aid_net_raw:x:3004:root" >> "${'$'}ROOTFS/etc/group"
                 grep -q ':3005:' "${'$'}ROOTFS/etc/group" || echo "aid_net_admin:x:3005:root" >> "${'$'}ROOTFS/etc/group"
             fi
@@ -346,8 +522,6 @@ EOF
                 cat > "${'$'}ROOTFS/etc/pocketvps/services.sh" <<'EOF'
 #!/bin/sh
 # Custom startup script PocketVPS — dijalankan otomatis setelah rootfs di-mount.
-# Contoh:
-# /usr/sbin/nginx 2>/dev/null || true
 EOF
                 chmod 755 "${'$'}ROOTFS/etc/pocketvps/services.sh"
             fi
@@ -368,7 +542,6 @@ EOF
                 echo "ERROR: Rootfs belum terpasang di ${'$'}ROOTFS" >&2
                 exit 1
             fi
-            # Bind rootfs to itself and allow exec/suid/dev if kernel permits
             if ! grep -q " ${'$'}ROOTFS " /proc/mounts 2>/dev/null; then
                 mount --bind "${'$'}ROOTFS" "${'$'}ROOTFS" 2>/dev/null || true
                 mount -o remount,exec,suid,dev "${'$'}ROOTFS" 2>/dev/null || true
@@ -376,7 +549,8 @@ EOF
             mkdir -p "${'$'}ROOTFS/proc" "${'$'}ROOTFS/sys" "${'$'}ROOTFS/dev" \
                      "${'$'}ROOTFS/dev/pts" "${'$'}ROOTFS/dev/shm" "${'$'}ROOTFS/tmp" \
                      "${'$'}ROOTFS/var/tmp" "${'$'}ROOTFS/var/cache/apk" \
-                     "${'$'}ROOTFS/run/sshd" "${'$'}ROOTFS/run/nginx"
+                     "${'$'}ROOTFS/run/sshd" "${'$'}ROOTFS/run/nginx" \
+                     "${'$'}ROOTFS/var/www/apps" "${'$'}ROOTFS/etc/pocketvps"
             grep -q " ${'$'}ROOTFS/proc " /proc/mounts 2>/dev/null || mount -t proc proc "${'$'}ROOTFS/proc"
             grep -q " ${'$'}ROOTFS/sys " /proc/mounts 2>/dev/null || mount -t sysfs sysfs "${'$'}ROOTFS/sys"
             grep -q " ${'$'}ROOTFS/dev " /proc/mounts 2>/dev/null || mount --bind /dev "${'$'}ROOTFS/dev"
@@ -388,10 +562,10 @@ EOF
                 mkdir -p "${'$'}ROOTFS/mnt/sdcard"
                 grep -q " ${'$'}ROOTFS/mnt/sdcard " /proc/mounts 2>/dev/null || mount --bind /sdcard "${'$'}ROOTFS/mnt/sdcard" 2>/dev/null || true
             fi
-            # Refresh DNS every mount in case network switched between Wi-Fi and mobile data
+            # Ensure resolv.conf isn't a broken symlink (systemd-resolved in Ubuntu/Debian images)
+            rm -f "${'$'}ROOTFS/etc/resolv.conf" 2>/dev/null || true
             printf "nameserver 1.1.1.1\nnameserver 8.8.8.8\nnameserver 9.9.9.9\n" > "${'$'}ROOTFS/etc/resolv.conf"
             chmod 644 "${'$'}ROOTFS/etc/resolv.conf"
-            # Verify execution works inside chroot
             if chroot "${'$'}ROOTFS" /bin/sh -c "echo OK" >/dev/null 2>&1; then
                 echo "MOUNT_OK (exec verified)"
             else
@@ -466,19 +640,23 @@ EOF
                 append("""
                     echo "==> [3/4] Memasang OpenSSH, SFTP & utilitas dasar..."
                     if command -v apk >/dev/null 2>&1; then
-                        apk add --no-cache --no-progress openssh openssh-sftp-server bash curl wget nano htop ca-certificates tzdata shadow sudo coreutils procps iproute2
+                        apk add --no-cache --no-progress openssh openssh-sftp-server bash curl wget nano htop ca-certificates tzdata shadow sudo coreutils procps iproute2 unzip jq
                     elif command -v apt-get >/dev/null 2>&1; then
                         export DEBIAN_FRONTEND=noninteractive
                         apt-get update
-                        apt-get install -y openssh-server bash curl wget nano htop ca-certificates tzdata sudo iproute2 procps
+                        apt-get install -y openssh-server bash curl wget nano htop ca-certificates tzdata sudo iproute2 procps unzip jq
+                    elif command -v pacman >/dev/null 2>&1; then
+                        pacman-key --init 2>/dev/null || true
+                        pacman-key --populate archlinuxarm archlinux 2>/dev/null || true
+                        pacman -Sy --noconfirm openssh bash curl wget nano htop ca-certificates tzdata sudo iproute2 procps-ng unzip jq
                     else
-                        echo "ERROR: Package manager apk/apt-get tidak ditemukan" >&2
+                        echo "ERROR: Package manager apk/apt-get/pacman tidak ditemukan" >&2
                         exit 1
                     fi
                     echo "OK: Paket dasar berhasil terpasang."
                 """.trimIndent())
             }
-            val res = execInChroot(cmd, timeoutSec = 480, onLine = onLine)
+            val res = execInChroot(cmd, timeoutSec = 600, onLine = onLine)
             if (res.isSuccess) {
                 onLine("==> [4/4] Mengonfigurasi OpenSSH server & password root...")
                 val cfgRes = configureSsh()
@@ -596,8 +774,17 @@ EOF
             val mountRes = mount(onLine)
             if (!mountRes.isSuccess) return@withContext mountRes
 
-            val pkgs = stack.apkPackages.joinToString(" ") { RootShell.shellQuote(it) }
-            logs.info(TAG, "Memasang stack ${stack.title}: ${stack.apkPackages.joinToString(", ")}")
+            val apkList = stack.apkPackages.joinToString(" ") { RootShell.shellQuote(it) }
+            val aptList = stack.aptPackages.joinToString(" ") { RootShell.shellQuote(it) }
+            val pacList = stack.pacmanPackages.joinToString(" ") { RootShell.shellQuote(it) }
+            logs.info(TAG, "Memasang stack ${stack.title}")
+
+            val postPart = if (stack.postInstallCommand.isNotBlank()) {
+                """
+                    echo "==> Menjalankan konfigurasi lanjutan..."
+                    ${stack.postInstallCommand}
+                """.trimIndent()
+            } else ""
 
             val verifyPart = if (stack.verifyCommand.isNotBlank()) {
                 """
@@ -605,29 +792,32 @@ EOF
                     ${stack.verifyCommand}
                 """.trimIndent()
             } else {
-                "echo '==> [4/4] Selesai tanpa perintah verifikasi tambahan.'"
+                "echo '==> [4/4] Selesai.'"
             }
 
             val cmd = buildString {
                 append(buildApkPrepShellSnippet())
                 append('\n')
                 append("""
-                    echo "==> [3/4] Memasang paket: ${stack.apkPackages.joinToString(" ")}"
+                    echo "==> [3/4] Memasang stack ${stack.title}..."
                     if command -v apk >/dev/null 2>&1; then
-                        apk add --no-cache --no-progress $pkgs
+                        apk add --no-cache --no-progress $apkList
                     elif command -v apt-get >/dev/null 2>&1; then
                         export DEBIAN_FRONTEND=noninteractive
                         apt-get update
-                        apt-get install -y $pkgs
+                        apt-get install -y $aptList
+                    elif command -v pacman >/dev/null 2>&1; then
+                        pacman -Sy --noconfirm $pacList
                     else
-                        echo "ERROR: Package manager apk/apt-get tidak dikenali" >&2
+                        echo "ERROR: Package manager apk/apt-get/pacman tidak dikenali" >&2
                         exit 1
                     fi
+                    $postPart
                     $verifyPart
                     echo "OK: Stack ${stack.title} berhasil dipasang!"
                 """.trimIndent())
             }
-            val res = execInChroot(cmd, timeoutSec = 600, onLine = onLine)
+            val res = execInChroot(cmd, timeoutSec = 720, onLine = onLine)
             if (res.isSuccess) {
                 logs.ok(TAG, "Stack ${stack.title} berhasil dipasang")
             } else {
@@ -753,6 +943,23 @@ EOF
         return if (norm == "/") ROOTFS_DIR else "$ROOTFS_DIR$norm"
     }
 
+    private fun httpGetText(urlStr: String): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            requestMethod = "GET"
+            instanceFollowRedirects = true
+        }
+        return try {
+            if (conn.responseCode !in 200..299) {
+                throw IllegalStateException("HTTP ${conn.responseCode} dari $urlStr")
+            }
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun downloadWithSha256(
         urlStr: String,
         dest: File,
@@ -762,7 +969,7 @@ EOF
     ) {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
-            readTimeout = 60_000
+            readTimeout = 90_000
             instanceFollowRedirects = true
         }
         try {
@@ -815,48 +1022,146 @@ EOF
 
         private val PROTECTED_PATHS = setOf("/bin", "/etc", "/lib", "/usr", "/proc", "/sys", "/dev", "/sbin")
 
+        val DISTRO_PRESETS = listOf(
+            DistroPreset(
+                id = "alpine",
+                name = "Alpine Linux (Terbaru)",
+                badge = "RINGAN",
+                description = "Super cepat & hemat RAM (~4 MB). Ideal untuk SSH, Nginx, Python & Bot WA Baileys.",
+                approxSize = "~4 MB",
+                pkgManager = "apk",
+                recommended = true,
+            ),
+            DistroPreset(
+                id = "ubuntu24",
+                name = "Ubuntu 24.04 LTS",
+                badge = "POPULER",
+                description = "glibc penuh (.tar.gz). Paling kompatibel untuk modul npm native, sharp, Bot WA & script Linux.",
+                approxSize = "~30 MB",
+                pkgManager = "apt",
+            ),
+            DistroPreset(
+                id = "debian12",
+                name = "Debian 12 Bookworm",
+                badge = "STABIL",
+                description = "Standar server VPS stabil jangka panjang (LXC .tar.xz).",
+                approxSize = "~80 MB",
+                pkgManager = "apt",
+            ),
+            DistroPreset(
+                id = "debian13",
+                name = "Debian 13 Trixie",
+                badge = "BARU",
+                description = "Debian versi baru dengan paket modern (LXC .tar.xz).",
+                approxSize = "~85 MB",
+                pkgManager = "apt",
+            ),
+            DistroPreset(
+                id = "kali",
+                name = "Kali Linux",
+                badge = "SECURITY",
+                description = "Berbasis Debian rolling untuk kebutuhan lab jaringan & pentest legal (LXC .tar.xz).",
+                approxSize = "~110 MB",
+                pkgManager = "apt",
+            ),
+            DistroPreset(
+                id = "arch",
+                name = "Arch Linux",
+                badge = "ROLLING",
+                description = "Paket selalu paling baru dengan pacman (LXC .tar.xz).",
+                approxSize = "~130 MB",
+                pkgManager = "pacman",
+            ),
+        )
+
         val PACKAGE_STACKS = listOf(
             PackageStack(
                 id = "web",
                 title = "Nginx Web Server",
-                description = "Host website statis, reverse proxy, dan API lokal.",
-                apkPackages = listOf("nginx"),
+                description = "Host website statis, reverse proxy, dan multi-port web dari file/Git.",
+                apkPackages = listOf("nginx", "unzip", "jq"),
+                aptPackages = listOf("nginx", "unzip", "jq"),
+                pacmanPackages = listOf("nginx", "unzip", "jq"),
                 verifyCommand = "mkdir -p /run/nginx && nginx -v 2>&1",
+            ),
+            PackageStack(
+                id = "node",
+                title = "Node.js + npm",
+                description = "Runtime Express, API JavaScript, atau Bot WhatsApp/Discord.",
+                apkPackages = listOf("nodejs", "npm"),
+                aptPackages = listOf("nodejs", "npm"),
+                pacmanPackages = listOf("nodejs", "npm"),
+                verifyCommand = "node -v && npm -v",
+            ),
+            PackageStack(
+                id = "wabot",
+                title = "Bot WA & Media Tools",
+                description = "Lengkap untuk Baileys/sticker bot: Node.js, npm, Git, FFmpeg, ImageMagick, WebP & PM2.",
+                apkPackages = listOf("nodejs", "npm", "git", "ffmpeg", "imagemagick", "libwebp-tools", "tmux", "screen"),
+                aptPackages = listOf("nodejs", "npm", "git", "ffmpeg", "imagemagick", "webp", "tmux", "screen"),
+                pacmanPackages = listOf("nodejs", "npm", "git", "ffmpeg", "imagemagick", "libwebp", "tmux", "screen"),
+                postInstallCommand = "if ! command -v pm2 >/dev/null 2>&1; then npm install -g pm2 --no-audit --no-fund; fi",
+                verifyCommand = "node -v && ffmpeg -version | head -n1 && pm2 -v",
+            ),
+            PackageStack(
+                id = "pm2",
+                title = "PM2 Process Manager",
+                description = "Jaga bot WA, API Node.js/Python tetap hidup 24/7 & auto-restart jika crash.",
+                apkPackages = listOf("nodejs", "npm", "tmux", "screen", "jq"),
+                aptPackages = listOf("nodejs", "npm", "tmux", "screen", "jq"),
+                pacmanPackages = listOf("nodejs", "npm", "tmux", "screen", "jq"),
+                postInstallCommand = "npm install -g pm2 --no-audit --no-fund",
+                verifyCommand = "pm2 -v",
             ),
             PackageStack(
                 id = "python",
                 title = "Python 3 + Pip",
                 description = "Jalankan Flask, FastAPI, bot Telegram/Discord, atau script otomasi.",
                 apkPackages = listOf("python3", "py3-pip", "py3-virtualenv"),
-                verifyCommand = "python3 --version && pip3 --version",
+                aptPackages = listOf("python3", "python3-pip", "python3-venv"),
+                pacmanPackages = listOf("python", "python-pip"),
+                verifyCommand = "python3 --version && (pip3 --version || python3 -m pip --version)",
             ),
             PackageStack(
-                id = "node",
-                title = "Node.js + npm",
-                description = "Server Express, API JavaScript, atau bot Node.js (butuh repo main + community).",
-                apkPackages = listOf("nodejs", "npm"),
-                verifyCommand = "node -v && npm -v",
+                id = "php",
+                title = "PHP 8.3 + FPM + Composer",
+                description = "Jalankan website PHP, API ringan, atau proyek Laravel.",
+                apkPackages = listOf("php83", "php83-fpm", "php83-curl", "php83-mbstring", "php83-openssl", "php83-mysqli", "php83-pdo_sqlite", "composer"),
+                aptPackages = listOf("php", "php-fpm", "php-curl", "php-mbstring", "php-mysql", "php-sqlite3", "composer"),
+                pacmanPackages = listOf("php", "php-fpm", "composer"),
+                verifyCommand = "(php -v || php83 -v) | head -n1",
             ),
             PackageStack(
                 id = "dev",
                 title = "Git & Build Essentials",
-                description = "Clone repo GitHub, compile binary C/C++, dan manajemen proses.",
-                apkPackages = listOf("git", "make", "gcc", "musl-dev", "tmux"),
+                description = "Clone repo GitHub, compile binary C/C++, zip/unzip, dan tmux.",
+                apkPackages = listOf("git", "make", "gcc", "musl-dev", "tmux", "unzip", "zip", "rsync", "jq"),
+                aptPackages = listOf("git", "build-essential", "tmux", "unzip", "zip", "rsync", "jq"),
+                pacmanPackages = listOf("git", "base-devel", "tmux", "unzip", "zip", "rsync", "jq"),
                 verifyCommand = "git --version && gcc --version | head -n1 && tmux -V",
             ),
             PackageStack(
                 id = "db",
-                title = "SQLite & Redis",
-                description = "Database ringan dan cache in-memory untuk aplikasi VPS (butuh repo community).",
-                apkPackages = listOf("sqlite", "redis"),
+                title = "SQLite, Redis & MariaDB Client",
+                description = "Database lokal ringan, cache in-memory & client SQL jarak jauh.",
+                apkPackages = listOf("sqlite", "redis", "mariadb-client"),
+                aptPackages = listOf("sqlite3", "redis-server", "mariadb-client"),
+                pacmanPackages = listOf("sqlite", "redis", "mariadb-clients"),
                 verifyCommand = "sqlite3 --version && redis-server --version",
+            ),
+            PackageStack(
+                id = "go",
+                title = "Go (Golang)",
+                description = "Compile & jalankan service API cepat atau bot berbasis Go.",
+                apkPackages = listOf("go"),
+                aptPackages = listOf("golang"),
+                pacmanPackages = listOf("go"),
+                verifyCommand = "go version",
             ),
         )
 
         fun buildChrootExecCommand(command: String, rootfsDir: String = ROOTFS_DIR): String {
             val innerScript = buildString {
-                // Sanitize Android linker/runtime variables inside chroot without relying on /usr/bin/env
-                // (in Alpine minirootfs /usr/bin/env is an absolute symlink to /bin/busybox, which fails host-side checks)
                 append("unset LD_PRELOAD LD_LIBRARY_PATH LD_DEBUG ANDROID_ROOT ANDROID_DATA ANDROID_RUNTIME_ROOT ANDROID_TZDATA_ROOT ANDROID_ART_ROOT BOOTCLASSPATH DEX2OATBOOTCLASSPATH SYSTEMSERVERCLASSPATH 2>/dev/null || true\n")
                 append("export HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin TERM=xterm-256color LANG=C.UTF-8 TMPDIR=/tmp\n")
                 append("cd /root 2>/dev/null || cd /\n")
@@ -883,22 +1188,24 @@ EOF
 
         fun buildApkPrepShellSnippet(): String = """
             set -e
-            echo "==> [2/4] Memeriksa ruang disk, DNS, lock apk & repository..."
+            echo "==> [2/4] Memeriksa ruang disk, DNS, lock & repository..."
             mkdir -p /tmp /var/tmp /var/cache/apk /etc/apk
             chmod 1777 /tmp /var/tmp 2>/dev/null || true
             df -h / 2>/dev/null | tail -n 1 | awk '{print "Disk /: terpakai " ${'$'}3 " / " ${'$'}2 " (sisa " ${'$'}4 ")"}' || true
+            rm -f /etc/resolv.conf 2>/dev/null || true
             printf "nameserver 1.1.1.1\nnameserver 8.8.8.8\nnameserver 9.9.9.9\n" > /etc/resolv.conf
             chmod 644 /etc/resolv.conf
-            # Hapus stale apk lock jika tidak ada proses apk aktif
             if [ -f /lib/apk/db/lock ] && ! pgrep -x apk >/dev/null 2>&1; then
                 echo "WARN: Menghapus stale lock /lib/apk/db/lock..."
                 rm -f /lib/apk/db/lock
+            fi
+            if [ -d /etc/apt/apt.conf.d ]; then
+                printf 'APT::Sandbox::User "root";\nAcquire::Retries "3";\n' > /etc/apt/apt.conf.d/99pocketvps
             fi
             if command -v apk >/dev/null 2>&1; then
                 if [ -f /etc/alpine-release ]; then
                     VER=$(cat /etc/alpine-release | tr -d '[:space:]')
                     BRANCH="v$(echo "${'$'}VER" | cut -d. -f1,2)"
-                    # Pastikan repo main DAN community selalu aktif (npm, redis, shadow, sudo ada di community!)
                     if ! grep -q "^[^#].*/community" /etc/apk/repositories 2>/dev/null || ! grep -q "^[^#].*/main" /etc/apk/repositories 2>/dev/null; then
                         echo "Mengaktifkan repository main & community (${'$'}BRANCH)..."
                         printf "http://dl-cdn.alpinelinux.org/alpine/%s/main\nhttp://dl-cdn.alpinelinux.org/alpine/%s/community\n" "${'$'}BRANCH" "${'$'}BRANCH" > /etc/apk/repositories
@@ -935,6 +1242,16 @@ EOF
             }
         }
 
+        fun mapAbiToDebianArch(abi: String): String {
+            return when (abi.lowercase()) {
+                "arm64-v8a", "aarch64" -> "arm64"
+                "armeabi-v7a", "arm", "armeabi" -> "armhf"
+                "x86_64" -> "amd64"
+                "x86" -> "i386"
+                else -> "arm64"
+            }
+        }
+
         fun parseAlpineMiniRootfsYaml(yaml: String, arch: String): AlpineReleaseInfo? {
             val blocks = yaml.split(Regex("(?m)^-\\s*$"))
             for (block in blocks) {
@@ -959,6 +1276,36 @@ EOF
                 }
             }
             return null
+        }
+
+        fun parseUbuntuBaseSha256Sums(sums: String, arch: String): AlpineReleaseInfo? {
+            val pattern = Regex("(?m)^([a-f0-9]{64})\\s+\\*?(ubuntu-base-(24\\.04(?:\\.\\d+)?)-base-$arch\\.tar\\.gz)\\s*$")
+            val matches = pattern.findAll(sums).toList()
+            val latest = matches.maxByOrNull { m ->
+                val ver = m.groupValues[3].split('.').map { it.toIntOrNull() ?: 0 }
+                ver.getOrElse(2) { 0 }
+            } ?: return null
+            val sha = latest.groupValues[1]
+            val file = latest.groupValues[2]
+            val version = latest.groupValues[3]
+            return AlpineReleaseInfo(
+                version = version,
+                arch = arch,
+                fileName = file,
+                downloadUrl = "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/$file",
+                sizeBytes = 0L,
+                sha256 = sha,
+            )
+        }
+
+        fun parseLatestLxcTimestamp(htmlListing: String): String? {
+            val matches = Regex("202\\d{5}_\\d{2}:\\d{2}").findAll(htmlListing).map { it.value }.toList()
+            return matches.maxOrNull()
+        }
+
+        fun parseGenericSha256Sums(sums: String, targetFileName: String): String {
+            return Regex("(?m)^([a-f0-9]{64})\\s+\\*?(?:\\./)?${Regex.escape(targetFileName)}\\s*$")
+                .find(sums)?.groupValues?.getOrNull(1).orEmpty()
         }
     }
 }

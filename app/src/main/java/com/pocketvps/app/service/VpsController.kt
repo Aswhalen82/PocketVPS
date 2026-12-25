@@ -33,6 +33,7 @@ class VpsController private constructor(private val appContext: Context) {
     val logs = LogStore()
     val monitor = SystemMonitor(appContext)
     val chroot = ChrootManager(appContext, prefs, logs)
+    val deployer = com.pocketvps.app.core.AppDeployManager(appContext, chroot, logs)
     val tunnel = TunnelManager(chroot, prefs, logs)
     val httpServer = AdminHttpServer(appContext, prefs, logs, this)
 
@@ -135,6 +136,11 @@ class VpsController private constructor(private val appContext: Context) {
         } else {
             _state.value.rootfs.copy(arch = chroot.detectAlpineArch())
         }
+        val apps = if (rootStatus.available && rootfsInfo.installed) {
+            runCatching { deployer.listApps() }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
         if (rootStatus.available) {
             tunnel.refreshExtraAgents()
         }
@@ -142,6 +148,7 @@ class VpsController private constructor(private val appContext: Context) {
             root = rootStatus,
             rootfs = rootfsInfo,
             metrics = metrics,
+            deployedApps = apps,
             webServerRunning = httpServer.isRunning,
             webPort = prefs.webPort,
             sshPort = prefs.sshPort,
@@ -169,17 +176,20 @@ class VpsController private constructor(private val appContext: Context) {
         }
     }
 
-    fun installAlpineLatest() {
+    fun installDistro(distroId: String) {
         if (_state.value.busy) return
+        val preset = ChrootManager.DISTRO_PRESETS.find { it.id == distroId }
+        val title = preset?.name ?: distroId
         scope.launch {
-            beginConsole("Install Alpine Linux + OpenSSH")
-            setBusy(true, "Menyiapkan Alpine Linux...")
+            beginConsole("Install $title + OpenSSH")
+            setBusy(true, "Menyiapkan $title...")
             val root = ensureRoot() ?: run {
                 appendConsole("ERROR: Akses root tidak tersedia.")
                 endConsole(1)
                 return@launch setBusy(false, "")
             }
-            val res = chroot.installAlpineLatest(
+            val res = chroot.installDistro(
+                distroId = distroId,
                 busyboxPath = root.busyboxPath,
                 onProgress = { p, msg ->
                     _state.value = _state.value.copy(downloadProgress = p, busyMessage = msg)
@@ -196,6 +206,145 @@ class VpsController private constructor(private val appContext: Context) {
                 finalCode = bootRes.exitCode
             }
             endConsole(finalCode)
+            refreshAll()
+            setBusy(false, "")
+        }
+    }
+
+    fun installAlpineLatest() = installDistro("alpine")
+
+    fun deployAppFromGit(
+        name: String,
+        repoUrl: String,
+        branch: String,
+        type: com.pocketvps.app.model.AppType,
+        port: Int,
+        installCmd: String = "",
+        startCmd: String = "",
+    ) {
+        if (_state.value.busy) return
+        scope.launch {
+            beginConsole("Deploy Git: $name")
+            setBusy(true, "Meng-clone & menjalankan $name...")
+            val code = if (ensureRoot() != null) {
+                deployer.deployFromGit(
+                    name = name,
+                    repoUrl = repoUrl,
+                    branch = branch,
+                    type = type,
+                    port = port,
+                    installCmd = installCmd,
+                    startCmd = startCmd,
+                    onLine = { appendConsole(it) },
+                ).exitCode
+            } else {
+                appendConsole("ERROR: Akses root tidak tersedia.")
+                1
+            }
+            endConsole(code)
+            refreshAll()
+            setBusy(false, "")
+        }
+    }
+
+    fun deployAppFromFile(
+        name: String,
+        uri: Uri,
+        fileName: String,
+        type: com.pocketvps.app.model.AppType,
+        port: Int,
+        startCmd: String = "",
+    ) {
+        if (_state.value.busy) return
+        scope.launch {
+            beginConsole("Deploy File: $name")
+            setBusy(true, "Mengekstrak & menjalankan $name...")
+            val code = if (ensureRoot() != null) {
+                deployer.deployFromLocalFile(
+                    name = name,
+                    uri = uri,
+                    fileName = fileName,
+                    type = type,
+                    port = port,
+                    startCmd = startCmd,
+                    onLine = { appendConsole(it) },
+                ).exitCode
+            } else {
+                appendConsole("ERROR: Akses root tidak tersedia.")
+                1
+            }
+            endConsole(code)
+            refreshAll()
+            setBusy(false, "")
+        }
+    }
+
+    fun createWaBotTemplate(name: String) {
+        if (_state.value.busy) return
+        scope.launch {
+            beginConsole("Template Bot WA (Baileys)")
+            setBusy(true, "Membuat starter Bot WA...")
+            val code = if (ensureRoot() != null) {
+                deployer.createWaBotTemplate(name) { appendConsole(it) }.exitCode
+            } else {
+                appendConsole("ERROR: Akses root tidak tersedia.")
+                1
+            }
+            endConsole(code)
+            refreshAll()
+            setBusy(false, "")
+        }
+    }
+
+    fun startDeployedApp(app: com.pocketvps.app.model.DeployedApp) {
+        scope.launch {
+            beginConsole("Start App: ${app.name}")
+            setBusy(true, "Menyalakan ${app.name}...")
+            val code = if (ensureRoot() != null) deployer.startApp(app) { appendConsole(it) }.exitCode else 1
+            endConsole(code)
+            refreshAll()
+            setBusy(false, "")
+        }
+    }
+
+    fun stopDeployedApp(app: com.pocketvps.app.model.DeployedApp) {
+        scope.launch {
+            beginConsole("Stop App: ${app.name}")
+            setBusy(true, "Menghentikan ${app.name}...")
+            val code = if (ensureRoot() != null) deployer.stopApp(app) { appendConsole(it) }.exitCode else 1
+            endConsole(code)
+            refreshAll()
+            setBusy(false, "")
+        }
+    }
+
+    fun pullAndRestartDeployedApp(app: com.pocketvps.app.model.DeployedApp) {
+        if (_state.value.busy) return
+        scope.launch {
+            beginConsole("Git Pull & Restart: ${app.name}")
+            setBusy(true, "Memperbarui ${app.name}...")
+            val code = if (ensureRoot() != null) deployer.pullAndRestart(app) { appendConsole(it) }.exitCode else 1
+            endConsole(code)
+            refreshAll()
+            setBusy(false, "")
+        }
+    }
+
+    fun showDeployedAppLogs(app: com.pocketvps.app.model.DeployedApp) {
+        scope.launch {
+            beginConsole("Log App: ${app.name}")
+            val text = deployer.readAppLogs(app)
+            text.lineSequence().forEach { appendConsole(it) }
+            endConsole(0)
+        }
+    }
+
+    fun deleteDeployedApp(app: com.pocketvps.app.model.DeployedApp) {
+        scope.launch {
+            beginConsole("Hapus App: ${app.name}")
+            setBusy(true, "Menghapus ${app.name}...")
+            val code = if (ensureRoot() != null) deployer.deleteApp(app) { appendConsole(it) }.exitCode else 1
+            endConsole(code)
             refreshAll()
             setBusy(false, "")
         }

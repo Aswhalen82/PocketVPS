@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +59,7 @@ import com.pocketvps.app.ui.theme.TextPrimary
 fun DashboardScreen(
     state: VpsState,
     controller: VpsController,
+    onOpenSettings: () -> Unit = {},
 ) {
     val m = state.metrics
     val r = state.rootfs
@@ -98,8 +100,17 @@ fun DashboardScreen(
                     fontSize = 12.sp,
                 )
             }
-            IconButton(onClick = { controller.refreshAllAsync() }) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = AccentCyan)
+            Row {
+                IconButton(onClick = { controller.refreshAllAsync() }) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = AccentCyan)
+                }
+                IconButton(onClick = onOpenSettings) {
+                    Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Rounded.Settings,
+                        contentDescription = "Setelan & Logs",
+                        tint = TextPrimary,
+                    )
+                }
             }
         }
 

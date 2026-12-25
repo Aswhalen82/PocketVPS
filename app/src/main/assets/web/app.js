@@ -85,6 +85,7 @@
     overview: ['Overview', 'Monitoring realtime & kontrol Linux chroot'],
     terminal: ['Terminal', 'Eksekusi perintah di Linux chroot atau Android root'],
     files: ['File Manager', 'Kelola, edit, upload & download file di dalam rootfs'],
+    apps: ['Deploy & Apps', 'Deploy web via file/Git & jalankan Bot WA / API 24/7'],
     packages: ['Services & Stack', 'Install satu klik stack server VPS'],
     tunnel: ['Tunnel Publik', 'Cloudflare Tunnel, Tailscale & Ngrok'],
     logs: ['Logs', 'Riwayat aktivitas PocketVPS'],
@@ -253,22 +254,88 @@
       $('#ts-status').textContent = t.tailscaleInstalled ? (t.tailscaleIp || 'Terpasang') : 'Belum terpasang';
       $('#ng-status').textContent = t.ngrokInstalled ? 'Terpasang' : 'Belum terpasang';
 
-      if (!stacksRendered && d.stacks) {
-        stacksRendered = true;
+      if (d.stacks) {
         const grid = $('#stack-grid');
         grid.innerHTML = '';
         d.stacks.forEach((s) => {
           const card = document.createElement('div');
           card.className = 'card';
-          const h = document.createElement('h3'); h.textContent = s.title;
+          if (s.installed) card.style.borderColor = 'rgba(16,185,129,.55)';
+          const row = document.createElement('div');
+          row.className = 'row-between';
+          const h = document.createElement('h3'); h.style.margin = '0'; h.textContent = s.title;
+          row.append(h);
+          if (s.installed) row.append(pill('TERPASANG', 'ok'));
           const p = document.createElement('p'); p.className = 'muted small'; p.textContent = s.description;
-          const pkgs = document.createElement('div'); pkgs.className = 'mono small muted'; pkgs.textContent = s.packages.join(' · ');
-          const btn = document.createElement('button'); btn.className = 'btn primary'; btn.style.marginTop = '12px';
-          btn.textContent = 'Install Stack';
+          const pkgs = document.createElement('div');
+          pkgs.className = 'mono small';
+          pkgs.style.color = s.installed ? '#10b981' : '#8b9bb4';
+          pkgs.textContent = s.installed
+            ? `Versi: ${s.version} · ${s.packages.join(' · ')}`
+            : s.packages.join(' · ');
+          const actions = document.createElement('div');
+          actions.className = 'btn-row';
+          const btn = document.createElement('button');
+          btn.className = s.installed ? 'btn ghost' : 'btn primary';
+          btn.textContent = s.installed ? 'Terpasang' : 'Install Stack';
+          btn.disabled = !!s.installed || !!d.busy;
+          if (s.installed) btn.style.opacity = '0.55';
           btn.onclick = () => serviceAction({ action: 'install_stack', stackId: s.id });
-          card.append(h, p, pkgs, btn);
+          actions.append(btn);
+          if (s.installed) {
+            const up = document.createElement('button');
+            up.className = 'btn ghost small';
+            up.textContent = 'Perbarui';
+            up.disabled = !!d.busy;
+            up.onclick = () => serviceAction({ action: 'install_stack', stackId: s.id });
+            actions.append(up);
+          }
+          card.append(row, p, pkgs, actions);
           grid.append(card);
         });
+      }
+
+      // Render deployed apps list
+      const appsBox = $('#apps-list');
+      if (appsBox) {
+        appsBox.innerHTML = '';
+        const apps = d.deployedApps || [];
+        if (!apps.length) {
+          const empty = document.createElement('div');
+          empty.className = 'muted small';
+          empty.textContent = 'Belum ada app terdeploy.';
+          appsBox.append(empty);
+        } else {
+          apps.forEach((a) => {
+            const card = document.createElement('div');
+            card.className = 'card';
+            if (a.running) card.style.borderColor = 'rgba(16,185,129,.5)';
+            const top = document.createElement('div'); top.className = 'row-between';
+            const title = document.createElement('h3'); title.style.margin = '0'; title.textContent = a.name;
+            top.append(title, pill(a.running ? 'AKTIF' : 'MATI', a.running ? 'ok' : 'warn'));
+            const meta = document.createElement('div'); meta.className = 'muted small mono';
+            meta.textContent = `${a.typeLabel} · ${a.sourceKind}${a.port ? ' · :' + a.port : ''}${a.pid ? ' · PID ' + a.pid : ''}`;
+            const pth = document.createElement('div'); pth.className = 'muted small mono'; pth.textContent = a.path;
+            const btns = document.createElement('div'); btns.className = 'btn-row';
+            const toggle = document.createElement('button');
+            toggle.className = `btn small ${a.running ? 'danger' : 'ok'}`;
+            toggle.textContent = a.running ? 'Stop' : 'Start';
+            toggle.onclick = () => appAction(a.slug, a.running ? 'stop' : 'start');
+            btns.append(toggle);
+            if (a.sourceKind === 'git') {
+              const pull = document.createElement('button'); pull.className = 'btn ghost small'; pull.textContent = 'Pull';
+              pull.onclick = () => appAction(a.slug, 'pull');
+              btns.append(pull);
+            }
+            const logBtn = document.createElement('button'); logBtn.className = 'btn ghost small'; logBtn.textContent = 'Log';
+            logBtn.onclick = () => appAction(a.slug, 'logs');
+            const del = document.createElement('button'); del.className = 'btn danger small'; del.textContent = 'Hapus';
+            del.onclick = () => { if (confirm(`Hapus ${a.name}?`)) appAction(a.slug, 'delete'); };
+            btns.append(logBtn, del);
+            card.append(top, meta, pth, btns);
+            appsBox.append(card);
+          });
+        }
       }
     } catch (_) {}
   }
@@ -284,12 +351,62 @@
     }
   }
 
+  async function appAction(slug, action) {
+    try {
+      const res = await api('/api/apps/action', { method: 'POST', body: JSON.stringify({ slug, action }) });
+      const data = await res.json();
+      toast(data.message || data.error || 'Selesai');
+      if (action === 'logs') {
+        document.querySelector('[data-tab="packages"]')?.click();
+      }
+      setTimeout(refreshStatus, 600);
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
   $$('[data-action]').forEach((btn) => {
     btn.addEventListener('click', () => serviceAction({ action: btn.dataset.action }));
   });
   $('#refresh-btn').addEventListener('click', () => { refreshStatus(); refreshLogs(); });
   $('#btn-quick-tun').addEventListener('click', () => serviceAction({ action: 'start_quick_tunnel', targetUrl: $('#tun-target').value.trim() }));
   $('#btn-named-tun').addEventListener('click', () => serviceAction({ action: 'start_named_tunnel', token: $('#tun-token').value.trim() }));
+  $('#btn-deploy-git')?.addEventListener('click', async () => {
+    const payload = {
+      name: $('#dep-name').value.trim(),
+      type: $('#dep-type').value,
+      repoUrl: $('#dep-url').value.trim(),
+      branch: $('#dep-branch').value.trim() || 'main',
+      port: parseInt($('#dep-port').value, 10) || 8081,
+    };
+    const res = await api('/api/apps/deploy-git', { method: 'POST', body: JSON.stringify(payload) });
+    const data = await res.json();
+    toast(data.message || data.error || 'Deploy dimulai');
+    if (res.ok) document.querySelector('[data-tab="packages"]')?.click();
+  });
+  $('#dep-file-input')?.addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const name = $('#dep-file-name').value.trim() || file.name.replace(/\.[^.]+$/, '');
+    const type = $('#dep-type').value || 'static';
+    const port = parseInt($('#dep-port').value, 10) || 8081;
+    toast(`Mengupload & deploy ${file.name}...`);
+    const res = await api(
+      `/api/apps/deploy-file?name=${encodeURIComponent(name)}&fileName=${encodeURIComponent(file.name)}&type=${encodeURIComponent(type)}&port=${port}`,
+      { method: 'PUT', body: file },
+    );
+    const data = await res.json();
+    toast(data.ok ? 'Deploy file berhasil!' : (data.message || data.error || 'Gagal deploy'));
+    e.target.value = '';
+    refreshStatus();
+  });
+  $('#btn-wabot-tpl')?.addEventListener('click', async () => {
+    const name = $('#dep-file-name').value.trim() || 'bot-wa';
+    const res = await api('/api/apps/template-wabot', { method: 'POST', body: JSON.stringify({ name }) });
+    const data = await res.json();
+    toast(data.message || data.error || 'Template Bot WA dibuat');
+    if (res.ok) document.querySelector('[data-tab="packages"]')?.click();
+  });
 
   // Terminal
   $$('[data-mode]').forEach((chip) => {

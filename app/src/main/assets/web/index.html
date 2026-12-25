@@ -39,6 +39,7 @@
         <button class="nav-btn active" data-tab="overview">Overview</button>
         <button class="nav-btn" data-tab="terminal">Terminal</button>
         <button class="nav-btn" data-tab="files">File Manager</button>
+        <button class="nav-btn" data-tab="apps">Deploy &amp; Apps</button>
         <button class="nav-btn" data-tab="packages">Services &amp; Stack</button>
         <button class="nav-btn" data-tab="tunnel">Tunnel Publik</button>
         <button class="nav-btn" data-tab="logs">Logs</button>
@@ -167,6 +168,51 @@
               <tbody id="fm-body"></tbody>
             </table>
           </div>
+        </div>
+      </section>
+
+      <!-- Deploy & Apps -->
+      <section id="tab-apps" class="tab">
+        <div class="grid two">
+          <div class="card">
+            <h3>Deploy via Git</h3>
+            <div class="form-col">
+              <label for="dep-name">Nama App</label>
+              <input id="dep-name" type="text" placeholder="portofolio / bot-wa" />
+              <label for="dep-type">Tipe</label>
+              <select id="dep-type" style="background:#0d1320;color:#e6edf7;border:1px solid #243047;border-radius:10px;padding:10px">
+                <option value="static">Web Statis (HTML/CSS/JS)</option>
+                <option value="node">Node.js / Express / Bot WA</option>
+                <option value="python">Python / Flask / Bot</option>
+                <option value="php">PHP / Web</option>
+              </select>
+              <label for="dep-url">Git Repo URL</label>
+              <input id="dep-url" class="mono" type="text" placeholder="https://github.com/user/repo.git" />
+              <div style="display:flex;gap:8px">
+                <input id="dep-branch" class="mono" type="text" value="main" placeholder="branch" />
+                <input id="dep-port" class="mono" type="number" value="8081" placeholder="port" />
+              </div>
+              <button id="btn-deploy-git" class="btn primary">Clone &amp; Deploy</button>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Deploy File (.zip / .html) &amp; Bot WA</h3>
+            <p class="muted small">Upload arsip website/bot atau buat starter Bot WA Baileys (ringan tanpa Chrome).</p>
+            <div class="form-col">
+              <label for="dep-file-name">Nama App (untuk upload file)</label>
+              <input id="dep-file-name" type="text" placeholder="my-website" />
+              <label class="btn ok file-label">
+                Upload .zip / .html &amp; Deploy
+                <input id="dep-file-input" type="file" accept=".zip,.html,.htm" hidden />
+              </label>
+              <hr class="sep" />
+              <button id="btn-wabot-tpl" class="btn ghost">Buat Starter Bot WA (Baileys)</button>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>App &amp; Website Terdeploy</h3>
+          <div id="apps-list" class="grid two" style="margin-bottom:0"></div>
         </div>
       </section>
 

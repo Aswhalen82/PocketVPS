@@ -50,6 +50,7 @@ data class RootfsInfo(
     val installed: Boolean = false,
     val mounted: Boolean = false,
     val distro: String = "Belum terpasang",
+    val pkgManager: String = "apk",
     val arch: String = "",
     val path: String = "/data/local/pocketvps/rootfs",
     val sizeMb: Long = 0L,
@@ -58,6 +59,8 @@ data class RootfsInfo(
     val sshPid: Int? = null,
     val nginxRunning: Boolean = false,
     val cloudflaredInstalled: Boolean = false,
+    val pm2Installed: Boolean = false,
+    val installedStacks: Map<String, String> = emptyMap(),
 )
 
 data class SystemMetrics(
@@ -113,6 +116,30 @@ data class TunnelState(
     val ngrokInstalled: Boolean = false,
 )
 
+enum class AppType(val id: String, val label: String) {
+    STATIC("static", "Web Statis"),
+    NODE("node", "Node.js / Bot WA"),
+    PYTHON("python", "Python / Bot"),
+    PHP("php", "PHP / Web"),
+}
+
+data class DeployedApp(
+    val slug: String,
+    val name: String,
+    val type: AppType,
+    val sourceKind: String, // "git", "file", "template"
+    val repoUrl: String = "",
+    val branch: String = "main",
+    val port: Int = 0,
+    val installCommand: String = "",
+    val startCommand: String = "",
+    val path: String = "",
+    val running: Boolean = false,
+    val pid: Int? = null,
+    val managedByPm2: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
 data class VpsState(
     val serviceRunning: Boolean = false,
     val webServerRunning: Boolean = false,
@@ -134,6 +161,7 @@ data class VpsState(
     val metrics: SystemMetrics = SystemMetrics(),
     val tunnel: TunnelState = TunnelState(),
     val installConsole: InstallConsoleState = InstallConsoleState(),
+    val deployedApps: List<DeployedApp> = emptyList(),
 )
 
 enum class TerminalMode(val id: String, val label: String) {
@@ -159,12 +187,25 @@ data class AlpineReleaseInfo(
     val sha256: String,
 )
 
+data class DistroPreset(
+    val id: String,
+    val name: String,
+    val badge: String,
+    val description: String,
+    val approxSize: String,
+    val pkgManager: String,
+    val recommended: Boolean = false,
+)
+
 data class PackageStack(
     val id: String,
     val title: String,
     val description: String,
     val apkPackages: List<String>,
+    val aptPackages: List<String> = apkPackages,
+    val pacmanPackages: List<String> = apkPackages,
     val verifyCommand: String = "",
+    val postInstallCommand: String = "",
 )
 
 data class ShellResult(

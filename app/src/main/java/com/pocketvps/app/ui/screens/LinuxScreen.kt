@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pocketvps.app.core.ChrootManager
 import com.pocketvps.app.model.ConsoleKind
+import com.pocketvps.app.model.DistroPreset
 import com.pocketvps.app.model.InstallConsoleState
 import com.pocketvps.app.model.VpsState
 import com.pocketvps.app.service.VpsController
@@ -66,6 +67,7 @@ fun LinuxScreen(
     val r = state.rootfs
     var customUrl by remember { mutableStateOf(controller.prefs.customRootfsUrl) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var pendingDistro by remember { mutableStateOf<DistroPreset?>(null) }
 
     val tarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -84,7 +86,7 @@ fun LinuxScreen(
     ) {
         Text("Linux Chroot VPS", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
         Text(
-            "Menjalankan Linux penuh langsung di atas kernel Android via chroot (performa native tanpa overhead proot).",
+            "Pilih distro Linux (Alpine, Ubuntu, Debian, Kali, Arch) & pasang stack VPS. Tools yang sudah terpasang otomatis ditandai dan dikunci.",
             color = TextMuted,
             fontSize = 12.sp,
         )
@@ -105,7 +107,6 @@ fun LinuxScreen(
             }
         }
 
-        // Live Installer Terminal Console (always visible so errors from Node.js/Python/apk show clearly!)
         InstallConsoleCard(
             console = state.installConsole,
             controller = controller,
@@ -120,7 +121,7 @@ fun LinuxScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(r.distro, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                    Text(r.path, color = TextMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    Text("${r.path} • ${r.pkgManager}", color = TextMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                 }
                 StatusPill(
                     label = when {
@@ -133,7 +134,7 @@ fun LinuxScreen(
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                "Arch: ${r.arch} • Ukuran: ${r.sizeMb} MB • SSH: ${if (r.sshInstalled) "Terpasang" else "Belum"}",
+                "Arch: ${r.arch} • Ukuran: ${r.sizeMb} MB • SSH: ${if (r.sshInstalled) "Terpasang" else "Belum"} • PM2: ${if (r.pm2Installed) "OK" else "Belum"}",
                 color = TextMuted,
                 fontSize = 12.sp,
             )
@@ -172,7 +173,7 @@ fun LinuxScreen(
                         enabled = !state.busy,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Bootstrap SSH", color = AccentCyan, fontSize = 12.sp)
+                        Text(if (r.sshInstalled) "Perbarui SSH" else "Bootstrap SSH", color = AccentCyan, fontSize = 12.sp)
                     }
                     OutlinedButton(
                         onClick = { confirmDelete = true },
@@ -185,25 +186,122 @@ fun LinuxScreen(
             }
         }
 
-        // Install Linux rootfs
-        VpsCard {
-            Text("Install / Ganti Rootfs Linux", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "Direkomendasikan: Alpine Linux minirootfs (~4 MB, terverifikasi SHA-256 otomatis, langsung aktifkan repo main + community dan bootstrap OpenSSH/SFTP).",
-                color = TextMuted,
-                fontSize = 12.sp,
-            )
-            Spacer(Modifier.height(12.dp))
-            Button(
-                onClick = { controller.installAlpineLatest() },
-                enabled = !state.busy,
-                modifier = Modifier.fillMaxWidth().height(46.dp),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF04222A)),
-            ) {
-                Text("Install Alpine Linux Terbaru + SSH", fontWeight = FontWeight.Bold)
+        // One-tap package stacks with REAL installed state detection!
+        Text("Tools & Stack Server (${r.pkgManager.uppercase()})", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = TextPrimary)
+        ChrootManager.PACKAGE_STACKS.forEach { stack ->
+            val installedVer = r.installedStacks[stack.id]
+            val isInstalled = installedVer != null
+            val pkgs = when (r.pkgManager) {
+                "apt" -> stack.aptPackages
+                "pacman" -> stack.pacmanPackages
+                else -> stack.apkPackages
             }
+            VpsCard(borderColor = if (isInstalled) AccentEmerald.copy(alpha = 0.55f) else BorderSlate) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(stack.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+                            if (isInstalled) {
+                                StatusPill(label = "TERPASANG", color = AccentEmerald)
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(stack.description, color = TextMuted, fontSize = 12.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            if (isInstalled) "Versi: $installedVer • ${pkgs.joinToString(" · ")}"
+                            else pkgs.joinToString(" · "),
+                            color = if (isInstalled) AccentEmerald else AccentCyan,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(horizontalAlignment = Alignment.End) {
+                        Button(
+                            onClick = { controller.installStackAsync(stack) },
+                            enabled = r.installed && !state.busy && !isInstalled,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AccentEmerald,
+                                contentColor = Color(0xFF04241A),
+                                disabledContainerColor = Color(0xFF1F2A3E),
+                                disabledContentColor = if (isInstalled) AccentEmerald else TextMuted,
+                            ),
+                        ) {
+                            Text(if (isInstalled) "Terpasang" else "Pasang", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (isInstalled) {
+                            TextButton(
+                                onClick = { controller.installStackAsync(stack) },
+                                enabled = !state.busy,
+                            ) {
+                                Text("Perbarui", color = TextMuted, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Multi-Distro Download Catalog
+        Text("Katalog Download Linux", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = TextPrimary)
+        Text(
+            "Alpine & Ubuntu memakai .tar.gz (paling lancar). Debian/Kali/Arch memakai .tar.xz (butuh xz/BusyBox di HP).",
+            color = TextMuted,
+            fontSize = 11.sp,
+        )
+        ChrootManager.DISTRO_PRESETS.forEach { preset ->
+            VpsCard(borderColor = if (preset.recommended) AccentCyan.copy(alpha = 0.55f) else BorderSlate) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(preset.name, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+                            StatusPill(
+                                label = preset.badge,
+                                color = if (preset.recommended) AccentCyan else AccentAmber,
+                            )
+                        }
+                        Spacer(Modifier.height(3.dp))
+                        Text(preset.description, color = TextMuted, fontSize = 12.sp)
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            "${preset.approxSize} • ${preset.pkgManager}",
+                            color = AccentCyan,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Button(
+                        onClick = {
+                            if (r.installed) pendingDistro = preset
+                            else controller.installDistro(preset.id)
+                        },
+                        enabled = !state.busy,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (preset.recommended) AccentCyan else Color(0xFF1F2A3E),
+                            contentColor = if (preset.recommended) Color(0xFF04222A) else TextPrimary,
+                        ),
+                    ) {
+                        Text("Pasang", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // Custom URL / Local tarball
+        VpsCard {
+            Text("Impor Lokal / URL Custom", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
                 onClick = { tarPicker.launch(arrayOf("*/*")) },
@@ -216,7 +314,7 @@ fun LinuxScreen(
             OutlinedTextField(
                 value = customUrl,
                 onValueChange = { customUrl = it },
-                label = { Text("Atau URL tarball (Ubuntu/Debian/Alpine)") },
+                label = { Text("URL tarball (Ubuntu/Debian/Alpine/dll)") },
                 placeholder = { Text("https://.../rootfs.tar.gz") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -233,40 +331,25 @@ fun LinuxScreen(
                 Text("Unduh & Pasang dari URL", color = AccentCyan)
             }
         }
+    }
 
-        // One-tap package stacks
-        Text("Install Stack Server (Satu Klik)", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = TextPrimary)
-        ChrootManager.PACKAGE_STACKS.forEach { stack ->
-            VpsCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(stack.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
-                        Spacer(Modifier.height(2.dp))
-                        Text(stack.description, color = TextMuted, fontSize = 12.sp)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            stack.apkPackages.joinToString(" · "),
-                            color = AccentCyan,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Button(
-                        onClick = { controller.installStackAsync(stack) },
-                        enabled = r.installed && !state.busy,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = Color(0xFF04241A)),
-                    ) {
-                        Text("Pasang", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
+    pendingDistro?.let { preset ->
+        AlertDialog(
+            onDismissRequest = { pendingDistro = null },
+            title = { Text("Ganti Rootfs ke ${preset.name}?") },
+            text = {
+                Text("Rootfs saat ini (${r.distro}) di ${r.path} akan diganti dengan ${preset.name}. Pastikan file penting sudah di-backup!")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDistro = null
+                    controller.installDistro(preset.id)
+                }) { Text("Ganti & Pasang", color = AccentAmber) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDistro = null }) { Text("Batal") }
+            },
+        )
     }
 
     if (confirmDelete) {
@@ -290,7 +373,7 @@ fun LinuxScreen(
 }
 
 @Composable
-private fun InstallConsoleCard(
+fun InstallConsoleCard(
     console: InstallConsoleState,
     controller: VpsController,
 ) {
@@ -351,7 +434,7 @@ private fun InstallConsoleCard(
             state = listState,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (expanded) 340.dp else 190.dp)
+                .height(if (expanded) 340.dp else 180.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(Color(0xFF05080F))
                 .border(1.dp, BorderSlate, RoundedCornerShape(10.dp))
@@ -361,7 +444,7 @@ private fun InstallConsoleCard(
             if (console.lines.isEmpty()) {
                 item {
                     Text(
-                        "Output live saat install Alpine, OpenSSH, Node.js, Python, Nginx, Redis, dan cloudflared akan tampil di sini beserta pesan error lengkapnya.",
+                        "Output live saat install distro, OpenSSH, Node.js, Bot WA, Python, PHP, Nginx, deploy Git, dan log app akan tampil di sini.",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
                         color = TextMuted,

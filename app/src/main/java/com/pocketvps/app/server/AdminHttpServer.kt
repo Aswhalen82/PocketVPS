@@ -216,6 +216,79 @@ class AdminHttpServer(
                 handleServiceAction(readJsonBody(bodyStream, contentLength), output)
             }
 
+            path == "/api/apps/deploy-git" && method == "POST" -> {
+                val json = readJsonBody(bodyStream, contentLength)
+                val name = json.optString("name", "").trim()
+                val repoUrl = json.optString("repoUrl", "").trim()
+                val branch = json.optString("branch", "main").trim()
+                val typeStr = json.optString("type", "static")
+                val port = json.optInt("port", 8081)
+                val installCmd = json.optString("installCmd", "")
+                val startCmd = json.optString("startCmd", "")
+                if (name.isEmpty() || repoUrl.isEmpty()) {
+                    sendJson(output, 400, "Bad Request", JSONObject().put("error", "Nama dan URL Git wajib diisi"))
+                    return
+                }
+                val type = com.pocketvps.app.model.AppType.entries.find { it.id == typeStr } ?: com.pocketvps.app.model.AppType.STATIC
+                controller.deployAppFromGit(name, repoUrl, branch, type, port, installCmd, startCmd)
+                sendJson(output, 200, "OK", JSONObject().put("ok", true).put("message", "Deploy '$name' dimulai. Pantau Terminal Installer."))
+            }
+
+            path == "/api/apps/deploy-file" && (method == "PUT" || method == "POST") -> {
+                val name = query["name"].orEmpty().trim()
+                val fileName = query["fileName"].orEmpty().ifBlank { "site.zip" }
+                val typeStr = query["type"].orEmpty().ifBlank { "static" }
+                val port = query["port"]?.toIntOrNull() ?: 8081
+                if (name.isEmpty()) {
+                    sendJson(output, 400, "Bad Request", JSONObject().put("error", "Parameter name wajib"))
+                    return
+                }
+                if (contentLength > MAX_UPLOAD_BYTES) {
+                    sendJson(output, 413, "Payload Too Large", JSONObject().put("error", "Maksimal ukuran upload 100 MB"))
+                    return
+                }
+                val tempFile = File(context.cacheDir, "app_up_${System.nanoTime()}.bin")
+                try {
+                    FileOutputStream(tempFile).use { fos -> copyExact(bodyStream, fos, contentLength) }
+                    val type = com.pocketvps.app.model.AppType.entries.find { it.id == typeStr } ?: com.pocketvps.app.model.AppType.STATIC
+                    val res = runBlocking { controller.deployer.deployUploadedArchiveFromPath(name, tempFile, fileName, type, port) }
+                    controller.refreshAllAsync()
+                    sendJson(output, if (res.isSuccess) 200 else 500, if (res.isSuccess) "OK" else "Error", JSONObject().put("ok", res.isSuccess).put("message", res.combined))
+                } finally {
+                    tempFile.delete()
+                }
+            }
+
+            path == "/api/apps/template-wabot" && method == "POST" -> {
+                val json = readJsonBody(bodyStream, contentLength)
+                val name = json.optString("name", "Bot WA Baileys").trim()
+                controller.createWaBotTemplate(name)
+                sendJson(output, 200, "OK", JSONObject().put("ok", true).put("message", "Starter Bot WA sedang dibuat. Pantau Terminal Installer."))
+            }
+
+            path == "/api/apps/action" && method == "POST" -> {
+                val json = readJsonBody(bodyStream, contentLength)
+                val slug = json.optString("slug", "")
+                val action = json.optString("action", "")
+                val app = controller.state.value.deployedApps.find { it.slug == slug }
+                if (app == null) {
+                    sendJson(output, 404, "Not Found", JSONObject().put("error", "App tidak ditemukan: $slug"))
+                    return
+                }
+                when (action) {
+                    "start" -> controller.startDeployedApp(app)
+                    "stop" -> controller.stopDeployedApp(app)
+                    "pull" -> controller.pullAndRestartDeployedApp(app)
+                    "logs" -> controller.showDeployedAppLogs(app)
+                    "delete" -> controller.deleteDeployedApp(app)
+                    else -> {
+                        sendJson(output, 400, "Bad Request", JSONObject().put("error", "Aksi tidak dikenal: $action"))
+                        return
+                    }
+                }
+                sendJson(output, 200, "OK", JSONObject().put("ok", true).put("message", "Aksi '$action' dijalankan untuk ${app.name}."))
+            }
+
             path == "/api/files" && method == "GET" -> {
                 val targetPath = query["path"].orEmpty().ifBlank { "/root" }
                 val files = runBlocking { controller.chroot.listFiles(targetPath) }

@@ -33,6 +33,7 @@ object JsonCodec {
                 put("installed", r.installed)
                 put("mounted", r.mounted)
                 put("distro", r.distro)
+                put("pkgManager", r.pkgManager)
                 put("arch", r.arch)
                 put("path", r.path)
                 put("sizeMb", r.sizeMb)
@@ -41,6 +42,10 @@ object JsonCodec {
                 put("sshPid", r.sshPid ?: JSONObject.NULL)
                 put("nginxRunning", r.nginxRunning)
                 put("cloudflaredInstalled", r.cloudflaredInstalled)
+                put("pm2Installed", r.pm2Installed)
+                put("installedStacks", JSONObject().apply {
+                    r.installedStacks.forEach { (k, v) -> put(k, v) }
+                })
             })
             put("metrics", JSONObject().apply {
                 put("cpuPercent", m.cpuPercent.toDouble())
@@ -101,13 +106,39 @@ object JsonCodec {
                     }
                 })
             })
+            put("deployedApps", JSONArray().apply {
+                state.deployedApps.forEach { a ->
+                    put(JSONObject().apply {
+                        put("slug", a.slug)
+                        put("name", a.name)
+                        put("type", a.type.id)
+                        put("typeLabel", a.type.label)
+                        put("sourceKind", a.sourceKind)
+                        put("repoUrl", a.repoUrl)
+                        put("branch", a.branch)
+                        put("port", a.port)
+                        put("path", a.path)
+                        put("running", a.running)
+                        put("pid", a.pid ?: JSONObject.NULL)
+                    })
+                }
+            })
             put("stacks", JSONArray().apply {
                 ChrootManager.PACKAGE_STACKS.forEach { s ->
+                    val installedVer = r.installedStacks[s.id]
                     put(JSONObject().apply {
                         put("id", s.id)
                         put("title", s.title)
                         put("description", s.description)
-                        put("packages", JSONArray(s.apkPackages))
+                        put("packages", JSONArray(
+                            when (r.pkgManager) {
+                                "apt" -> s.aptPackages
+                                "pacman" -> s.pacmanPackages
+                                else -> s.apkPackages
+                            },
+                        ))
+                        put("installed", installedVer != null)
+                        put("version", installedVer ?: "")
                     })
                 }
             })
