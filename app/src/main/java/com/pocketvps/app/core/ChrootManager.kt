@@ -446,19 +446,7 @@ EOF
         timeoutSec: Long = 180,
         onLine: ((String) -> Unit)? = null,
     ): ShellResult = withContext(Dispatchers.IO) {
-        val fullCmd = buildString {
-            append("ROOTFS=").append(RootShell.shellQuote(ROOTFS_DIR)).append('\n')
-            append("if [ ! -d \"\$ROOTFS/bin\" ]; then echo 'ERROR: Rootfs belum terpasang' >&2; exit 1; fi\n")
-            append("ENV_BIN=/usr/bin/env\n")
-            append("if [ ! -x \"\$ROOTFS\$ENV_BIN\" ]; then ENV_BIN=/bin/env; fi\n")
-            append("chroot \"\$ROOTFS\" \"\$ENV_BIN\" -i ")
-            append("HOME=/root ")
-            append("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin ")
-            append("TERM=xterm-256color ")
-            append("LANG=C.UTF-8 ")
-            append("TMPDIR=/tmp ")
-            append("/bin/sh -c ").append(RootShell.shellQuote(command))
-        }
+        val fullCmd = buildChrootExecCommand(command, ROOTFS_DIR)
         if (onLine != null) {
             RootShell.execStreaming(fullCmd, timeoutSec, onLine)
         } else {
@@ -864,6 +852,22 @@ EOF
                 verifyCommand = "sqlite3 --version && redis-server --version",
             ),
         )
+
+        fun buildChrootExecCommand(command: String, rootfsDir: String = ROOTFS_DIR): String {
+            val innerScript = buildString {
+                // Sanitize Android linker/runtime variables inside chroot without relying on /usr/bin/env
+                // (in Alpine minirootfs /usr/bin/env is an absolute symlink to /bin/busybox, which fails host-side checks)
+                append("unset LD_PRELOAD LD_LIBRARY_PATH LD_DEBUG ANDROID_ROOT ANDROID_DATA ANDROID_RUNTIME_ROOT ANDROID_TZDATA_ROOT ANDROID_ART_ROOT BOOTCLASSPATH DEX2OATBOOTCLASSPATH SYSTEMSERVERCLASSPATH 2>/dev/null || true\n")
+                append("export HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin TERM=xterm-256color LANG=C.UTF-8 TMPDIR=/tmp\n")
+                append("cd /root 2>/dev/null || cd /\n")
+                append(command)
+            }
+            return buildString {
+                append("ROOTFS=").append(RootShell.shellQuote(rootfsDir)).append('\n')
+                append("if [ ! -d \"\$ROOTFS/bin\" ]; then echo 'ERROR: Rootfs belum terpasang' >&2; exit 1; fi\n")
+                append("chroot \"\$ROOTFS\" /bin/sh -c ").append(RootShell.shellQuote(innerScript))
+            }
+        }
 
         fun buildAlpineRepositories(version: String, useHttpMirror: Boolean = true): String {
             val clean = version.trim().removePrefix("v")

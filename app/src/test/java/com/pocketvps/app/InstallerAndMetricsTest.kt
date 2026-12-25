@@ -45,4 +45,12 @@ class InstallerAndMetricsTest {
         assertEquals(ConsoleKind.ERR, VpsController.classifyConsoleLine("ERROR: unable to select packages: npm"))
         assertEquals(ConsoleKind.OUT, VpsController.classifyConsoleLine("(1/12) Installing nodejs (26.15.1-r0)"))
     }
+
+    @Test
+    fun chrootExecCommandUsesBinShDirectly() {
+        val cmd = ChrootManager.buildChrootExecCommand("node -v", "/data/local/pocketvps/rootfs")
+        assertTrue(cmd.contains("chroot \"\$ROOTFS\" /bin/sh -c"))
+        assertTrue(cmd.contains("unset LD_PRELOAD LD_LIBRARY_PATH"))
+        assertTrue(!cmd.contains("/bin/env"))
+    }
 }
