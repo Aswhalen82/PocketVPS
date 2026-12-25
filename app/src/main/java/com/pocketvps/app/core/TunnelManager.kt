@@ -28,41 +28,40 @@ class TunnelManager(
 
     suspend fun installCloudflared(onLine: (String) -> Unit = {}): ShellResult =
         withContext(Dispatchers.IO) {
-            val mountRes = chroot.mount()
+            onLine("==> [1/3] Memastikan chroot ter-mount...")
+            val mountRes = chroot.mount(onLine)
             if (!mountRes.isSuccess) return@withContext mountRes
             val arch = chroot.detectCloudflaredArch()
             val url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$arch"
             logs.info(TAG, "Memasang cloudflared ($arch) di dalam chroot...")
             val cmd = """
                 set -e
+                echo "==> [2/3] Menyiapkan curl & ca-certificates..."
                 if command -v apk >/dev/null 2>&1; then
-                    apk add --no-cache ca-certificates curl >/dev/null 2>&1 || true
+                    apk update --no-progress >/dev/null 2>&1 || true
+                    apk add --no-cache --no-progress ca-certificates curl wget || true
                 fi
                 if command -v cloudflared >/dev/null 2>&1; then
+                    echo "OK: cloudflared sudah terpasang:"
                     cloudflared --version
                     exit 0
                 fi
-                # Coba download binary resmi GitHub dulu, fallback ke repo distro
-                if curl -fsSL -o /usr/local/bin/cloudflared ${RootShell.shellQuote(url)}; then
-                    chmod +x /usr/local/bin/cloudflared
-                    if /usr/local/bin/cloudflared --version >/dev/null 2>&1; then
-                        /usr/local/bin/cloudflared --version
-                        exit 0
-                    fi
-                    rm -f /usr/local/bin/cloudflared
-                fi
-                if command -v apk >/dev/null 2>&1; then
-                    apk add --no-cache cloudflared
-                    cloudflared --version
+                echo "==> [3/3] Mengunduh cloudflared-linux-$arch dari GitHub Releases..."
+                if command -v curl >/dev/null 2>&1; then
+                    curl -fSL --show-error --retry 2 -o /usr/local/bin/cloudflared ${RootShell.shellQuote(url)}
                 else
-                    echo "Gagal memasang cloudflared" >&2
-                    exit 1
+                    wget -O /usr/local/bin/cloudflared ${RootShell.shellQuote(url)}
                 fi
+                chmod +x /usr/local/bin/cloudflared
+                echo "Memverifikasi binary cloudflared..."
+                /usr/local/bin/cloudflared --version
+                echo "OK: cloudflared berhasil dipasang!"
             """.trimIndent()
             val res = chroot.execInChroot(cmd, timeoutSec = 240, onLine = onLine)
             if (res.isSuccess) {
                 logs.ok(TAG, "cloudflared terpasang: ${res.stdout.trim()}")
             } else {
+                onLine("ERROR: Gagal memasang cloudflared (exit ${res.exitCode})")
                 logs.error(TAG, "Gagal pasang cloudflared: ${res.combined.takeLast(250)}")
             }
             res

@@ -96,12 +96,12 @@ class VpsForegroundService : Service() {
             while (isActive) {
                 controller.sampleMetricsOnly()
                 checkThermalAlert()
-                if (tick % 5 == 0) {
+                if (tick % 6 == 0) {
                     controller.refreshAll()
                 }
                 updateNotification()
                 tick++
-                delay(3_000L)
+                delay(2_000L)
             }
         }
     }

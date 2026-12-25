@@ -14,10 +14,33 @@ data class LogEntry(
     val message: String,
 )
 
+enum class ConsoleKind {
+    STEP,
+    OUT,
+    OK,
+    WARN,
+    ERR,
+}
+
+data class ConsoleLine(
+    val id: Long,
+    val text: String,
+    val kind: ConsoleKind = ConsoleKind.OUT,
+    val timestamp: Long = System.currentTimeMillis(),
+)
+
+data class InstallConsoleState(
+    val title: String = "Console Installer",
+    val running: Boolean = false,
+    val exitCode: Int? = null,
+    val lines: List<ConsoleLine> = emptyList(),
+)
+
 data class RootStatus(
     val checked: Boolean = false,
     val available: Boolean = false,
     val suPath: String = "",
+    val mountMasterSupported: Boolean = false,
     val manager: String = "Unknown",
     val busyboxPath: String = "",
     val details: String = "",
@@ -40,12 +63,23 @@ data class RootfsInfo(
 data class SystemMetrics(
     val cpuPercent: Float = 0f,
     val cpuCores: Int = Runtime.getRuntime().availableProcessors(),
+    val cpuFreqMhz: Int = 0,
+    val loadAvg1m: Float = 0f,
+    val loadAvg5m: Float = 0f,
     val ramUsedMb: Long = 0L,
+    val ramAvailMb: Long = 0L,
     val ramTotalMb: Long = 0L,
+    val swapUsedMb: Long = 0L,
+    val swapTotalMb: Long = 0L,
     val storageUsedGb: Float = 0f,
+    val storageFreeGb: Float = 0f,
     val storageTotalGb: Float = 0f,
     val batteryPercent: Int = 0,
     val batteryTempC: Float = 0f,
+    val batteryVoltageMv: Int = 0,
+    val batteryCurrentMa: Int = 0,
+    val batteryPowerW: Float = 0f,
+    val batteryHealth: String = "Normal",
     val isCharging: Boolean = false,
     val deviceModel: String = "",
     val androidVersion: String = "",
@@ -54,6 +88,10 @@ data class SystemMetrics(
     val localIps: List<String> = emptyList(),
     val primaryIp: String = "127.0.0.1",
     val networkType: String = "Offline",
+    val rxSpeedKbps: Float = 0f,
+    val txSpeedKbps: Float = 0f,
+    val rxTotalMb: Float = 0f,
+    val txTotalMb: Float = 0f,
     val cpuHistory: List<Float> = emptyList(),
     val ramHistory: List<Float> = emptyList(),
     val thermalWarning: Boolean = false,
@@ -95,6 +133,7 @@ data class VpsState(
     val rootfs: RootfsInfo = RootfsInfo(),
     val metrics: SystemMetrics = SystemMetrics(),
     val tunnel: TunnelState = TunnelState(),
+    val installConsole: InstallConsoleState = InstallConsoleState(),
 )
 
 enum class TerminalMode(val id: String, val label: String) {
@@ -125,6 +164,7 @@ data class PackageStack(
     val title: String,
     val description: String,
     val apkPackages: List<String>,
+    val verifyCommand: String = "",
 )
 
 data class ShellResult(

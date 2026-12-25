@@ -12,6 +12,7 @@ object JsonCodec {
         val m = state.metrics
         val r = state.rootfs
         val t = state.tunnel
+        val ic = state.installConsole
         return JSONObject().apply {
             put("serviceRunning", state.serviceRunning)
             put("webServerRunning", state.webServerRunning)
@@ -23,6 +24,7 @@ object JsonCodec {
             put("root", JSONObject().apply {
                 put("checked", state.root.checked)
                 put("available", state.root.available)
+                put("mountMasterSupported", state.root.mountMasterSupported)
                 put("manager", state.root.manager)
                 put("busyboxPath", state.root.busyboxPath)
                 put("details", state.root.details)
@@ -43,12 +45,23 @@ object JsonCodec {
             put("metrics", JSONObject().apply {
                 put("cpuPercent", m.cpuPercent.toDouble())
                 put("cpuCores", m.cpuCores)
+                put("cpuFreqMhz", m.cpuFreqMhz)
+                put("loadAvg1m", m.loadAvg1m.toDouble())
+                put("loadAvg5m", m.loadAvg5m.toDouble())
                 put("ramUsedMb", m.ramUsedMb)
+                put("ramAvailMb", m.ramAvailMb)
                 put("ramTotalMb", m.ramTotalMb)
+                put("swapUsedMb", m.swapUsedMb)
+                put("swapTotalMb", m.swapTotalMb)
                 put("storageUsedGb", m.storageUsedGb.toDouble())
+                put("storageFreeGb", m.storageFreeGb.toDouble())
                 put("storageTotalGb", m.storageTotalGb.toDouble())
                 put("batteryPercent", m.batteryPercent)
                 put("batteryTempC", m.batteryTempC.toDouble())
+                put("batteryVoltageMv", m.batteryVoltageMv)
+                put("batteryCurrentMa", m.batteryCurrentMa)
+                put("batteryPowerW", m.batteryPowerW.toDouble())
+                put("batteryHealth", m.batteryHealth)
                 put("isCharging", m.isCharging)
                 put("deviceModel", m.deviceModel)
                 put("androidVersion", m.androidVersion)
@@ -57,6 +70,10 @@ object JsonCodec {
                 put("primaryIp", m.primaryIp)
                 put("localIps", JSONArray(m.localIps))
                 put("networkType", m.networkType)
+                put("rxSpeedKbps", m.rxSpeedKbps.toDouble())
+                put("txSpeedKbps", m.txSpeedKbps.toDouble())
+                put("rxTotalMb", m.rxTotalMb.toDouble())
+                put("txTotalMb", m.txTotalMb.toDouble())
                 put("thermalWarning", m.thermalWarning)
                 put("cpuHistory", JSONArray(m.cpuHistory.map { it.toDouble() }))
                 put("ramHistory", JSONArray(m.ramHistory.map { it.toDouble() }))
@@ -70,6 +87,19 @@ object JsonCodec {
                 put("tailscaleInstalled", t.tailscaleInstalled)
                 put("tailscaleIp", t.tailscaleIp)
                 put("ngrokInstalled", t.ngrokInstalled)
+            })
+            put("installConsole", JSONObject().apply {
+                put("title", ic.title)
+                put("running", ic.running)
+                put("exitCode", ic.exitCode ?: JSONObject.NULL)
+                put("lines", JSONArray().apply {
+                    ic.lines.takeLast(200).forEach { l ->
+                        put(JSONObject().apply {
+                            put("text", l.text)
+                            put("kind", l.kind.name.lowercase())
+                        })
+                    }
+                })
             })
             put("stacks", JSONArray().apply {
                 ChrootManager.PACKAGE_STACKS.forEach { s ->

@@ -49,7 +49,7 @@
     pollTimer = setInterval(() => {
       refreshStatus();
       if ($('#tab-logs').classList.contains('active')) refreshLogs();
-    }, 3000);
+    }, 2000);
   }
 
   $('#login-form').addEventListener('submit', async (e) => {
@@ -116,6 +116,11 @@
     return `${(b / 1073741824).toFixed(2)} GB`;
   }
 
+  function formatSpeed(kbps) {
+    if (!kbps) return '0.0 KB/s';
+    return kbps >= 1024 ? `${(kbps / 1024).toFixed(2)} MB/s` : `${kbps.toFixed(1)} KB/s`;
+  }
+
   function drawSpark(el, values, color) {
     if (!values || values.length < 2) { el.innerHTML = ''; return; }
     const w = 120, h = 28;
@@ -154,17 +159,22 @@
       drawSpark($('#spark-cpu'), m.cpuHistory, '#22d3ee');
 
       const ramPct = m.ramTotalMb > 0 ? (m.ramUsedMb / m.ramTotalMb) * 100 : 0;
-      $('#stat-ram').textContent = `${m.ramUsedMb} / ${m.ramTotalMb} MB`;
+      $('#stat-ram').textContent = `${m.ramUsedMb} / ${m.ramTotalMb} MB (${ramPct.toFixed(0)}%)`;
       $('#bar-ram').style.width = `${Math.min(100, ramPct)}%`;
       drawSpark($('#spark-ram'), m.ramHistory, '#10b981');
 
       const stPct = m.storageTotalGb > 0 ? (m.storageUsedGb / m.storageTotalGb) * 100 : 0;
       $('#stat-storage').textContent = `${m.storageUsedGb.toFixed(1)} / ${m.storageTotalGb.toFixed(1)} GB`;
       $('#bar-storage').style.width = `${Math.min(100, stPct)}%`;
-      $('#stat-rootfs-size').textContent = `Rootfs: ${r.sizeMb} MB`;
+      $('#stat-rootfs-size').textContent = `Sisa: ${(m.storageFreeGb || 0).toFixed(1)} GB • Rootfs: ${r.sizeMb} MB`;
 
       $('#stat-bat').textContent = `${m.batteryPercent}% • ${m.batteryTempC.toFixed(1)}°C`;
-      $('#stat-bat-sub').textContent = `${m.isCharging ? 'Mengisi daya' : 'Baterai'}${m.thermalWarning ? ' • SUHU TINGGI!' : ''}`;
+      $('#stat-bat-sub').textContent = `${m.isCharging ? 'Mengisi daya' : 'Baterai'} • ${m.batteryHealth || 'Normal'}${m.thermalWarning ? ' • SUHU TINGGI!' : ''}`;
+      $('#stat-bat-power').textContent = `${m.batteryVoltageMv ? (m.batteryVoltageMv / 1000).toFixed(2) + 'V' : '-'} • ${m.batteryCurrentMa || 0} mA • ${(m.batteryPowerW || 0).toFixed(1)}W`;
+
+      $('#stat-net-speed').textContent = `↓ ${formatSpeed(m.rxSpeedKbps)}`;
+      $('#stat-net-up').textContent = `↑ ${formatSpeed(m.txSpeedKbps)}`;
+      $('#stat-net-total').textContent = `Total: ↓ ${(m.rxTotalMb || 0).toFixed(1)} MB · ↑ ${(m.txTotalMb || 0).toFixed(1)} MB`;
 
       const pills = $('#status-pills');
       pills.innerHTML = '';
@@ -182,6 +192,8 @@
         ['Device', m.deviceModel],
         ['Android', m.androidVersion],
         ['Kernel', m.kernelVersion],
+        ['CPU / Load', `${m.cpuCores} core • ${(m.loadAvg1m || 0).toFixed(2)} / ${(m.loadAvg5m || 0).toFixed(2)}${m.cpuFreqMhz ? ' • ' + m.cpuFreqMhz + ' MHz' : ''}`],
+        ['RAM / Swap', `Sisa ${m.ramAvailMb || 0} MB${m.swapTotalMb ? ' • Swap ' + m.swapUsedMb + '/' + m.swapTotalMb + ' MB' : ''}`],
         ['Uptime', formatUptime(m.uptimeSeconds)],
         ['Jaringan', m.networkType],
         ['IP Lokal', (m.localIps || []).join(', ') || m.primaryIp],
@@ -192,6 +204,42 @@
         const dd = document.createElement('dd'); dd.className = 'mono'; dd.textContent = v;
         $('#host-info').append(dt, dd);
       });
+
+      // Live Installer Console in Services & Stack tab
+      if (d.installConsole) {
+        const ic = d.installConsole;
+        $('#inst-title').textContent = ic.title || 'Console Installer';
+        const badge = $('#inst-badge');
+        if (ic.running) {
+          badge.className = 'pill warn';
+          badge.textContent = 'BERJALAN...';
+        } else if (ic.exitCode === 0) {
+          badge.className = 'pill ok';
+          badge.textContent = 'OK (0)';
+        } else if (ic.exitCode !== null && ic.exitCode !== undefined) {
+          badge.className = 'pill err';
+          badge.textContent = `ERROR (${ic.exitCode})`;
+        } else {
+          badge.className = 'pill';
+          badge.textContent = 'SIAP';
+        }
+        const box = $('#inst-console');
+        box.innerHTML = '';
+        if (!ic.lines || !ic.lines.length) {
+          const empty = document.createElement('div');
+          empty.className = 'muted';
+          empty.textContent = 'Output live saat memasang Node.js, Python, Nginx, Redis, atau cloudflared tampil di sini.';
+          box.append(empty);
+        } else {
+          ic.lines.forEach((l) => {
+            const div = document.createElement('div');
+            div.className = `cl-${l.kind || 'out'}`;
+            div.textContent = l.text;
+            box.append(div);
+          });
+          box.scrollTop = box.scrollHeight;
+        }
+      }
 
       // Tunnel info
       $('#tun-status').textContent = t.statusText;

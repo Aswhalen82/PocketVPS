@@ -2,6 +2,8 @@ package com.pocketvps.app.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +13,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -23,26 +28,33 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pocketvps.app.core.ChrootManager
+import com.pocketvps.app.model.ConsoleKind
+import com.pocketvps.app.model.InstallConsoleState
 import com.pocketvps.app.model.VpsState
 import com.pocketvps.app.service.VpsController
 import com.pocketvps.app.ui.components.StatusPill
 import com.pocketvps.app.ui.components.VpsCard
+import com.pocketvps.app.ui.components.copyToClipboard
 import com.pocketvps.app.ui.theme.AccentAmber
 import com.pocketvps.app.ui.theme.AccentCyan
 import com.pocketvps.app.ui.theme.AccentEmerald
 import com.pocketvps.app.ui.theme.AccentRose
+import com.pocketvps.app.ui.theme.BorderSlate
 import com.pocketvps.app.ui.theme.TextMuted
 import com.pocketvps.app.ui.theme.TextPrimary
 
@@ -92,6 +104,12 @@ fun LinuxScreen(
                 }
             }
         }
+
+        // Live Installer Terminal Console (always visible so errors from Node.js/Python/apk show clearly!)
+        InstallConsoleCard(
+            console = state.installConsole,
+            controller = controller,
+        )
 
         // Current rootfs status
         VpsCard {
@@ -172,7 +190,7 @@ fun LinuxScreen(
             Text("Install / Ganti Rootfs Linux", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
             Spacer(Modifier.height(6.dp))
             Text(
-                "Direkomendasikan: Alpine Linux minirootfs (~4 MB, terverifikasi SHA-256 otomatis, langsung bootstrap OpenSSH/SFTP).",
+                "Direkomendasikan: Alpine Linux minirootfs (~4 MB, terverifikasi SHA-256 otomatis, langsung aktifkan repo main + community dan bootstrap OpenSSH/SFTP).",
                 color = TextMuted,
                 fontSize = 12.sp,
             )
@@ -268,5 +286,124 @@ fun LinuxScreen(
                 TextButton(onClick = { confirmDelete = false }) { Text("Batal") }
             },
         )
+    }
+}
+
+@Composable
+private fun InstallConsoleCard(
+    console: InstallConsoleState,
+    controller: VpsController,
+) {
+    val context = LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(console.lines.size) {
+        if (console.lines.isNotEmpty()) {
+            listState.animateScrollToItem(console.lines.lastIndex)
+        }
+    }
+
+    val borderColor = when {
+        console.running -> AccentCyan
+        console.exitCode != null && console.exitCode != 0 -> AccentRose
+        console.exitCode == 0 -> AccentEmerald.copy(alpha = 0.7f)
+        else -> BorderSlate
+    }
+
+    VpsCard(borderColor = borderColor) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Terminal Installer",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    color = TextPrimary,
+                )
+                Text(
+                    text = console.title,
+                    fontSize = 11.sp,
+                    color = TextMuted,
+                    maxLines = 1,
+                )
+            }
+            StatusPill(
+                label = when {
+                    console.running -> "BERJALAN..."
+                    console.exitCode == 0 -> "OK (0)"
+                    console.exitCode != null -> "ERROR (${console.exitCode})"
+                    else -> "SIAP"
+                },
+                color = when {
+                    console.running -> AccentCyan
+                    console.exitCode == 0 -> AccentEmerald
+                    console.exitCode != null -> AccentRose
+                    else -> TextMuted
+                },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (expanded) 340.dp else 190.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF05080F))
+                .border(1.dp, BorderSlate, RoundedCornerShape(10.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            if (console.lines.isEmpty()) {
+                item {
+                    Text(
+                        "Output live saat install Alpine, OpenSSH, Node.js, Python, Nginx, Redis, dan cloudflared akan tampil di sini beserta pesan error lengkapnya.",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = TextMuted,
+                    )
+                }
+            }
+            items(console.lines, key = { it.id }) { line ->
+                val color = when (line.kind) {
+                    ConsoleKind.STEP -> AccentCyan
+                    ConsoleKind.OK -> AccentEmerald
+                    ConsoleKind.WARN -> AccentAmber
+                    ConsoleKind.ERR -> AccentRose
+                    ConsoleKind.OUT -> TextPrimary.copy(alpha = 0.92f)
+                }
+                Text(
+                    text = line.text,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = color,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TextButton(onClick = { expanded = !expanded }) {
+                Text(if (expanded) "Perkecil" else "Perbesar", color = TextMuted, fontSize = 11.sp)
+            }
+            TextButton(
+                onClick = { copyToClipboard(context, "Log Installer", controller.formatInstallConsoleText()) },
+                enabled = console.lines.isNotEmpty(),
+            ) {
+                Text("Salin", color = AccentCyan, fontSize = 11.sp)
+            }
+            TextButton(
+                onClick = { controller.clearInstallConsole() },
+                enabled = console.lines.isNotEmpty() && !console.running,
+            ) {
+                Text("Bersihkan", color = AccentRose, fontSize = 11.sp)
+            }
+        }
     }
 }

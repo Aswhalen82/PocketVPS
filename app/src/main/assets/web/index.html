@@ -86,6 +86,13 @@
             <span class="label">Baterai &amp; Suhu</span>
             <div class="big mono" id="stat-bat">0% &bull; 0&deg;C</div>
             <div class="muted small" id="stat-bat-sub">-</div>
+            <div class="muted small mono" id="stat-bat-power">-</div>
+          </div>
+          <div class="card stat">
+            <span class="label">Jaringan Live</span>
+            <div class="big mono" id="stat-net-speed">&darr; 0 KB/s</div>
+            <div class="muted small mono" id="stat-net-up">&uarr; 0 KB/s</div>
+            <div class="muted small" id="stat-net-total">Total: 0 / 0 MB</div>
           </div>
         </div>
 
@@ -102,7 +109,7 @@
           </div>
 
           <div class="card">
-            <h3>Informasi Host &amp; Akses</h3>
+            <h3>Informasi Host &amp; Performa</h3>
             <dl class="kv" id="host-info"></dl>
           </div>
         </div>
@@ -165,6 +172,16 @@
 
       <!-- Packages -->
       <section id="tab-packages" class="tab">
+        <div class="card" style="margin-bottom:16px">
+          <div class="row-between">
+            <div>
+              <h3 style="margin:0">Terminal Installer</h3>
+              <span id="inst-title" class="muted small">Siap memasang stack</span>
+            </div>
+            <span id="inst-badge" class="pill">SIAP</span>
+          </div>
+          <div id="inst-console" class="terminal install-console"></div>
+        </div>
         <div id="stack-grid" class="grid two"></div>
       </section>
 

@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -37,15 +38,18 @@ import androidx.compose.ui.unit.sp
 import com.pocketvps.app.model.VpsState
 import com.pocketvps.app.service.VpsController
 import com.pocketvps.app.ui.components.CopyableRow
-import com.pocketvps.app.ui.components.MetricBar
+import com.pocketvps.app.ui.components.ResourceTile
 import com.pocketvps.app.ui.components.StatusPill
 import com.pocketvps.app.ui.components.VpsCard
+import com.pocketvps.app.ui.components.formatSpeed
 import com.pocketvps.app.ui.components.formatUptime
+import com.pocketvps.app.ui.components.usageColor
 import com.pocketvps.app.ui.theme.AccentAmber
 import com.pocketvps.app.ui.theme.AccentBlue
 import com.pocketvps.app.ui.theme.AccentCyan
 import com.pocketvps.app.ui.theme.AccentEmerald
 import com.pocketvps.app.ui.theme.AccentRose
+import com.pocketvps.app.ui.theme.BorderSlate
 import com.pocketvps.app.ui.theme.TextMuted
 import com.pocketvps.app.ui.theme.TextPrimary
 
@@ -59,6 +63,15 @@ fun DashboardScreen(
     val r = state.rootfs
     val t = state.tunnel
     val isActive = state.serviceRunning
+
+    val ramPct = if (m.ramTotalMb > 0) (m.ramUsedMb.toFloat() / m.ramTotalMb.toFloat()) * 100f else 0f
+    val stPct = if (m.storageTotalGb > 0) (m.storageUsedGb / m.storageTotalGb) * 100f else 0f
+    val batColor = when {
+        m.thermalWarning -> AccentRose
+        m.batteryPercent <= 20 -> AccentRose
+        m.batteryTempC >= 39f -> AccentAmber
+        else -> AccentEmerald
+    }
 
     Column(
         modifier = Modifier
@@ -76,7 +89,11 @@ fun DashboardScreen(
             Column {
                 Text("PocketVPS", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
                 Text(
-                    if (state.root.available) "${state.root.manager} • ${r.arch.ifBlank { "arm64" }}" else "Akses root belum aktif",
+                    if (state.root.available) {
+                        "${state.root.manager}${if (state.root.mountMasterSupported) " (-mm)" else ""} • ${r.arch.ifBlank { "arm64" }}"
+                    } else {
+                        "Akses root belum aktif"
+                    },
                     color = TextMuted,
                     fontSize = 12.sp,
                 )
@@ -103,7 +120,7 @@ fun DashboardScreen(
         }
 
         // Hero status card
-        VpsCard(borderColor = if (isActive) AccentEmerald.copy(alpha = 0.6f) else Color(0xFF25324A)) {
+        VpsCard(borderColor = if (isActive) AccentEmerald.copy(alpha = 0.6f) else BorderSlate) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -159,6 +176,88 @@ fun DashboardScreen(
                 Spacer(Modifier.width(8.dp))
                 Text(if (isActive) "Hentikan Server" else "Nyalakan Server 24/7", fontWeight = FontWeight.Bold)
             }
+        }
+
+        // Resource Overview 2x2 Grid with live sparklines
+        Text("Penggunaan Resource HP (Live)", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            ResourceTile(
+                title = "CPU • ${m.cpuCores} CORE",
+                primaryValue = "${String.format("%.1f", m.cpuPercent)}%",
+                detail = if (m.cpuFreqMhz > 0) "${m.cpuFreqMhz} MHz • L ${String.format("%.2f", m.loadAvg1m)}" else "Load ${String.format("%.2f", m.loadAvg1m)}",
+                fraction = m.cpuPercent / 100f,
+                color = if (m.cpuPercent >= 85f) AccentRose else AccentCyan,
+                sparkValues = m.cpuHistory,
+                modifier = Modifier.weight(1f),
+            )
+            ResourceTile(
+                title = "MEMORI (RAM)",
+                primaryValue = "${String.format("%.0f", ramPct)}%",
+                detail = "${String.format("%.1f", m.ramUsedMb / 1024f)}/${String.format("%.1f", m.ramTotalMb / 1024f)} GB",
+                fraction = ramPct / 100f,
+                color = usageColor(ramPct),
+                sparkValues = m.ramHistory,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            ResourceTile(
+                title = "STORAGE INTERNAL",
+                primaryValue = "${String.format("%.0f", stPct)}%",
+                detail = "Sisa ${String.format("%.1f", m.storageFreeGb)} GB",
+                fraction = stPct / 100f,
+                color = if (stPct >= 85f) AccentRose else AccentBlue,
+                modifier = Modifier.weight(1f),
+            )
+            ResourceTile(
+                title = "BATERAI & SUHU",
+                primaryValue = "${m.batteryPercent}%",
+                detail = "${String.format("%.1f", m.batteryTempC)}°C • ${m.batteryHealth}",
+                fraction = m.batteryPercent / 100f,
+                color = batColor,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        // Detailed resource breakdown card
+        VpsCard {
+            Text("Rincian Performa Perangkat", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+            Spacer(Modifier.height(8.dp))
+            InfoLine("CPU / Load Avg", "${m.cpuCores} core • ${String.format("%.2f", m.loadAvg1m)} / ${String.format("%.2f", m.loadAvg5m)}")
+            if (m.cpuFreqMhz > 0) {
+                InfoLine("Frekuensi CPU", "${m.cpuFreqMhz} MHz")
+            }
+            InfoLine("RAM Terpakai", "${m.ramUsedMb} MB")
+            InfoLine("RAM Tersedia", "${m.ramAvailMb} MB / ${m.ramTotalMb} MB")
+            if (m.swapTotalMb > 0) {
+                InfoLine("Swap / ZRAM", "${m.swapUsedMb} MB / ${m.swapTotalMb} MB")
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = BorderSlate)
+            InfoLine("Storage Terpakai", "${String.format("%.2f", m.storageUsedGb)} GB / ${String.format("%.2f", m.storageTotalGb)} GB")
+            InfoLine("Storage Kosong", "${String.format("%.2f", m.storageFreeGb)} GB")
+            InfoLine("Ukuran Rootfs Linux", "${r.sizeMb} MB")
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = BorderSlate)
+            InfoLine("Status Baterai", "${if (m.isCharging) "Mengisi daya" else "Pakai baterai"} (${m.batteryHealth})")
+            InfoLine(
+                "Daya / Tegangan",
+                buildString {
+                    if (m.batteryVoltageMv > 0) append("${String.format("%.2f", m.batteryVoltageMv / 1000f)} V")
+                    if (m.batteryCurrentMa != 0) {
+                        if (isNotEmpty()) append(" • ")
+                        append("${m.batteryCurrentMa} mA")
+                    }
+                    if (m.batteryPowerW > 0f) {
+                        if (isNotEmpty()) append(" • ")
+                        append("${String.format("%.1f", m.batteryPowerW)} W")
+                    }
+                    if (isEmpty()) append("-")
+                },
+            )
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = BorderSlate)
+            InfoLine("Jaringan Live", "↓ ${formatSpeed(m.rxSpeedKbps)}  ↑ ${formatSpeed(m.txSpeedKbps)}")
+            InfoLine("Total Trafik", "↓ ${String.format("%.1f", m.rxTotalMb)} MB  ↑ ${String.format("%.1f", m.txTotalMb)} MB")
+            InfoLine("Koneksi", "${m.networkType} (${m.primaryIp})")
+            InfoLine("Uptime HP", formatUptime(m.uptimeSeconds))
         }
 
         // Service status pills
@@ -218,52 +317,15 @@ fun DashboardScreen(
             }
         }
 
-        // Resource metrics
-        VpsCard {
-            Text("Monitor Resource Realtime", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
-            Spacer(Modifier.height(12.dp))
-            MetricBar(
-                label = "CPU (${m.cpuCores} core)",
-                valueText = "${String.format("%.1f", m.cpuPercent)}%",
-                fraction = m.cpuPercent / 100f,
-                color = AccentCyan,
-            )
-            Spacer(Modifier.height(12.dp))
-            val ramFrac = if (m.ramTotalMb > 0) m.ramUsedMb.toFloat() / m.ramTotalMb.toFloat() else 0f
-            MetricBar(
-                label = "RAM",
-                valueText = "${m.ramUsedMb} / ${m.ramTotalMb} MB",
-                fraction = ramFrac,
-                color = AccentEmerald,
-            )
-            Spacer(Modifier.height(12.dp))
-            val stFrac = if (m.storageTotalGb > 0) m.storageUsedGb / m.storageTotalGb else 0f
-            MetricBar(
-                label = "Storage Internal",
-                valueText = "${String.format("%.1f", m.storageUsedGb)} / ${String.format("%.1f", m.storageTotalGb)} GB",
-                fraction = stFrac,
-                color = AccentBlue,
-                subText = "Ukuran Rootfs Linux: ${r.sizeMb} MB",
-            )
-            Spacer(Modifier.height(12.dp))
-            MetricBar(
-                label = "Baterai & Suhu",
-                valueText = "${m.batteryPercent}% • ${String.format("%.1f", m.batteryTempC)}°C",
-                fraction = m.batteryPercent / 100f,
-                color = if (m.thermalWarning) AccentRose else AccentAmber,
-                subText = "${if (m.isCharging) "Sedang mengisi daya" else "Tidak mengisi daya"} • Uptime ${formatUptime(m.uptimeSeconds)}",
-            )
-        }
-
         // Host info
         VpsCard {
-            Text("Info Perangkat", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+            Text("Info Sistem", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
             Spacer(Modifier.height(8.dp))
-            InfoLine("Model", m.deviceModel)
+            InfoLine("Perangkat", m.deviceModel)
             InfoLine("OS", m.androidVersion)
             InfoLine("Kernel", m.kernelVersion)
-            InfoLine("Distro", r.distro)
-            InfoLine("Jaringan", "${m.networkType} (${m.primaryIp})")
+            InfoLine("Distro Linux", r.distro)
+            InfoLine("Semua IP Lokal", m.localIps.joinToString(", ").ifBlank { m.primaryIp })
         }
     }
 }

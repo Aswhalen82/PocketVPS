@@ -90,6 +90,13 @@ private fun PocketVpsScaffold(controller: VpsController) {
     val state by controller.state.collectAsState()
     var activeTab by remember { mutableStateOf(NavTab.DASHBOARD) }
 
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) {
+            controller.sampleMetricsOnly()
+            kotlinx.coroutines.delay(2_000L)
+        }
+    }
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = BgObsidian,

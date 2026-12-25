@@ -98,6 +98,12 @@ input:focus, textarea:focus { border-color: var(--cyan); }
 
 .terminal { background: #070a10; border: 1px solid var(--border); border-radius: 10px; padding: 12px; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; height: 390px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; margin: 0 0 10px; }
 .terminal.logs { height: 500px; }
+.terminal.install-console { height: 220px; margin-top: 10px; margin-bottom: 0; }
+.cl-step { color: var(--cyan); font-weight: 600; }
+.cl-ok { color: var(--emerald); }
+.cl-warn { color: var(--amber); }
+.cl-err { color: var(--rose); }
+.cl-out { color: var(--text); }
 .term-input-row { display: flex; gap: 8px; align-items: center; }
 .prompt { color: var(--emerald); font-size: 12px; white-space: nowrap; }
 

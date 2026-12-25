@@ -5,6 +5,7 @@ import com.pocketvps.app.model.ShellResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
 
 object RootShell {
@@ -32,8 +33,15 @@ object RootShell {
     @Volatile
     private var cachedSuPath: String? = null
 
+    @Volatile
+    private var cachedUseMountMaster: Boolean = false
+
     fun shellQuote(value: String): String {
         return "'" + value.replace("'", "'\\''") + "'"
+    }
+
+    private fun buildSuCommand(suPath: String, command: String, mountMaster: Boolean = cachedUseMountMaster): List<String> {
+        return if (mountMaster) listOf(suPath, "-mm", "-c", command) else listOf(suPath, "-c", command)
     }
 
     suspend fun detectRoot(): RootStatus = withContext(Dispatchers.IO) {
@@ -48,10 +56,11 @@ object RootShell {
             )
         }
 
-        val idResult = execRaw(
-            command = listOf(suPath, "-c", "id; su -v 2>/dev/null || true"),
-            timeoutSec = 10,
-        )
+        // Check global mount namespace support (-mm) so chroot mounts stay visible across su calls
+        val mmTest = execRaw(listOf(suPath, "-mm", "-c", "id"), timeoutSec = 10)
+        val useMm = mmTest.exitCode == 0 && mmTest.stdout.contains("uid=0")
+
+        val idResult = if (useMm) mmTest else execRaw(listOf(suPath, "-c", "id"), timeoutSec = 10)
         val granted = idResult.exitCode == 0 && idResult.stdout.contains("uid=0")
         if (!granted) {
             return@withContext RootStatus(
@@ -64,6 +73,8 @@ object RootShell {
         }
 
         cachedSuPath = suPath
+        cachedUseMountMaster = useMm
+
         val bbCheck = exec(
             command = BUSYBOX_CANDIDATES.joinToString(" || ") { "[ -x ${shellQuote(it)} ] && echo ${shellQuote(it)}" } +
                 " || command -v busybox || true",
@@ -86,9 +97,13 @@ object RootShell {
             checked = true,
             available = true,
             suPath = suPath,
+            mountMasterSupported = useMm,
             manager = manager,
             busyboxPath = busybox,
-            details = idResult.stdout.lineSequence().firstOrNull().orEmpty(),
+            details = buildString {
+                append(idResult.stdout.lineSequence().firstOrNull().orEmpty())
+                append(if (useMm) " • mount-master (-mm)" else " • default namespace")
+            },
         )
     }
 
@@ -97,7 +112,7 @@ object RootShell {
         timeoutSec: Long = 120,
     ): ShellResult = withContext(Dispatchers.IO) {
         val su = cachedSuPath ?: findSuBinary() ?: "su"
-        execRaw(listOf(su, "-c", command), timeoutSec)
+        execRaw(buildSuCommand(su, command), timeoutSec)
     }
 
     suspend fun execStreaming(
@@ -107,7 +122,7 @@ object RootShell {
     ): ShellResult = withContext(Dispatchers.IO) {
         val su = cachedSuPath ?: findSuBinary() ?: "su"
         val process = try {
-            ProcessBuilder(listOf(su, "-c", command))
+            ProcessBuilder(buildSuCommand(su, command))
                 .redirectErrorStream(true)
                 .start()
         } catch (e: Exception) {
@@ -117,8 +132,39 @@ object RootShell {
         val collected = StringBuilder()
         val readerThread = Thread {
             try {
-                process.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { line ->
+                // Read char-by-char and emit immediately on \n or \r so apk/curl/pip output streams live
+                InputStreamReader(process.inputStream, Charsets.UTF_8).use { reader ->
+                    val lineBuf = StringBuilder()
+                    val buf = CharArray(512)
+                    while (true) {
+                        val n = reader.read(buf)
+                        if (n <= 0) break
+                        for (i in 0 until n) {
+                            val ch = buf[i]
+                            if (ch == '\n' || ch == '\r') {
+                                if (lineBuf.isNotEmpty()) {
+                                    val line = lineBuf.toString()
+                                    lineBuf.setLength(0)
+                                    if (collected.length < 256_000) {
+                                        collected.append(line).append('\n')
+                                    }
+                                    onLine(line)
+                                }
+                            } else {
+                                lineBuf.append(ch)
+                                if (lineBuf.length >= 2048) {
+                                    val line = lineBuf.toString()
+                                    lineBuf.setLength(0)
+                                    if (collected.length < 256_000) {
+                                        collected.append(line).append('\n')
+                                    }
+                                    onLine(line)
+                                }
+                            }
+                        }
+                    }
+                    if (lineBuf.isNotEmpty()) {
+                        val line = lineBuf.toString()
                         if (collected.length < 256_000) {
                             collected.append(line).append('\n')
                         }
@@ -134,6 +180,7 @@ object RootShell {
         if (!finished) {
             process.destroyForcibly()
             readerThread.join(1000)
+            onLine("ERROR: Command timeout setelah ${timeoutSec} detik")
             return@withContext ShellResult(-1, collected.toString(), "Command timeout (${timeoutSec}s)", timedOut = true)
         }
         readerThread.join(2000)

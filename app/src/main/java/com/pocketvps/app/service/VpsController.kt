@@ -10,6 +10,9 @@ import com.pocketvps.app.core.SystemMonitor
 import com.pocketvps.app.core.TunnelManager
 import com.pocketvps.app.data.LogStore
 import com.pocketvps.app.data.VpsPrefs
+import com.pocketvps.app.model.ConsoleKind
+import com.pocketvps.app.model.ConsoleLine
+import com.pocketvps.app.model.InstallConsoleState
 import com.pocketvps.app.model.PackageStack
 import com.pocketvps.app.model.ShellResult
 import com.pocketvps.app.model.TerminalEntry
@@ -35,6 +38,9 @@ class VpsController private constructor(private val appContext: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val entryIdGen = AtomicLong(1L)
+    private val consoleLock = Any()
+    private val consoleBuffer = ArrayDeque<ConsoleLine>(MAX_CONSOLE_LINES)
+    private val consoleIdGen = AtomicLong(1L)
 
     private val _state = MutableStateFlow(
         VpsState(
@@ -144,13 +150,19 @@ class VpsController private constructor(private val appContext: Context) {
 
     fun recheckRoot() {
         scope.launch {
+            beginConsole("Cek Akses Root")
             setBusy(true, "Memeriksa akses root...")
             val root = RootShell.detectRoot()
             _state.value = _state.value.copy(root = root)
             if (root.available) {
+                appendConsole("OK: Root terdeteksi (${root.manager}) di ${root.suPath}")
+                appendConsole("Info: ${root.details}")
                 logs.ok("Root", "Root terdeteksi (${root.manager}) di ${root.suPath}")
+                endConsole(0)
             } else {
+                appendConsole("ERROR: ${root.details}")
                 logs.warn("Root", root.details)
+                endConsole(1)
             }
             refreshAll()
             setBusy(false, "")
@@ -160,15 +172,30 @@ class VpsController private constructor(private val appContext: Context) {
     fun installAlpineLatest() {
         if (_state.value.busy) return
         scope.launch {
+            beginConsole("Install Alpine Linux + OpenSSH")
             setBusy(true, "Menyiapkan Alpine Linux...")
-            val root = ensureRoot() ?: return@launch setBusy(false, "")
-            val res = chroot.installAlpineLatest(root.busyboxPath) { p, msg ->
-                _state.value = _state.value.copy(downloadProgress = p, busyMessage = msg)
+            val root = ensureRoot() ?: run {
+                appendConsole("ERROR: Akses root tidak tersedia.")
+                endConsole(1)
+                return@launch setBusy(false, "")
             }
+            val res = chroot.installAlpineLatest(
+                busyboxPath = root.busyboxPath,
+                onProgress = { p, msg ->
+                    _state.value = _state.value.copy(downloadProgress = p, busyMessage = msg)
+                },
+                onLine = { line -> appendConsole(line) },
+            )
+            var finalCode = res.exitCode
             if (res.isSuccess) {
                 setBusy(true, "Menjalankan bootstrap OpenSSH & tools dasar...")
-                chroot.bootstrapSshAndTools { line -> logs.info("Bootstrap", line) }
+                val bootRes = chroot.bootstrapSshAndTools { line ->
+                    appendConsole(line)
+                    logs.info("Bootstrap", line)
+                }
+                finalCode = bootRes.exitCode
             }
+            endConsole(finalCode)
             refreshAll()
             setBusy(false, "")
         }
@@ -177,11 +204,22 @@ class VpsController private constructor(private val appContext: Context) {
     fun installCustomRootfsUrl(url: String) {
         if (_state.value.busy) return
         scope.launch {
+            beginConsole("Install Custom Rootfs (URL)")
             setBusy(true, "Mengunduh rootfs custom...")
-            val root = ensureRoot() ?: return@launch setBusy(false, "")
-            chroot.installFromCustomUrl(url, root.busyboxPath) { p, msg ->
-                _state.value = _state.value.copy(downloadProgress = p, busyMessage = msg)
+            val root = ensureRoot() ?: run {
+                appendConsole("ERROR: Akses root tidak tersedia.")
+                endConsole(1)
+                return@launch setBusy(false, "")
             }
+            val res = chroot.installFromCustomUrl(
+                urlStr = url,
+                busyboxPath = root.busyboxPath,
+                onProgress = { p, msg ->
+                    _state.value = _state.value.copy(downloadProgress = p, busyMessage = msg)
+                },
+                onLine = { line -> appendConsole(line) },
+            )
+            endConsole(res.exitCode)
             refreshAll()
             setBusy(false, "")
         }
@@ -190,11 +228,22 @@ class VpsController private constructor(private val appContext: Context) {
     fun importLocalRootfs(uri: Uri) {
         if (_state.value.busy) return
         scope.launch {
+            beginConsole("Impor Rootfs Lokal")
             setBusy(true, "Mengimpor rootfs lokal...")
-            val root = ensureRoot() ?: return@launch setBusy(false, "")
-            chroot.importLocalTarball(uri, root.busyboxPath) { p, msg ->
-                _state.value = _state.value.copy(downloadProgress = p, busyMessage = msg)
+            val root = ensureRoot() ?: run {
+                appendConsole("ERROR: Akses root tidak tersedia.")
+                endConsole(1)
+                return@launch setBusy(false, "")
             }
+            val res = chroot.importLocalTarball(
+                uri = uri,
+                busyboxPath = root.busyboxPath,
+                onProgress = { p, msg ->
+                    _state.value = _state.value.copy(downloadProgress = p, busyMessage = msg)
+                },
+                onLine = { line -> appendConsole(line) },
+            )
+            endConsole(res.exitCode)
             refreshAll()
             setBusy(false, "")
         }
@@ -202,13 +251,19 @@ class VpsController private constructor(private val appContext: Context) {
 
     fun mountChroot() {
         scope.launch {
+            beginConsole("Mount Linux Chroot")
             setBusy(true, "Mounting Linux chroot...")
-            if (ensureRoot() != null) {
-                val res = chroot.mount()
+            val code = if (ensureRoot() != null) {
+                val res = chroot.mount { appendConsole(it) }
                 if (res.isSuccess) {
                     chroot.runCustomStartupScript()
                 }
+                res.exitCode
+            } else {
+                appendConsole("ERROR: Akses root tidak tersedia.")
+                1
             }
+            endConsole(code)
             refreshAll()
             setBusy(false, "")
         }
@@ -216,9 +271,11 @@ class VpsController private constructor(private val appContext: Context) {
 
     fun unmountChroot() {
         scope.launch {
+            beginConsole("Unmount Linux Chroot")
             setBusy(true, "Unmounting Linux chroot...")
             tunnel.stopTunnel()
-            chroot.unmount()
+            val res = chroot.unmount { appendConsole(it) }
+            endConsole(res.exitCode)
             refreshAll()
             setBusy(false, "")
         }
@@ -227,10 +284,18 @@ class VpsController private constructor(private val appContext: Context) {
     fun bootstrapSsh() {
         if (_state.value.busy) return
         scope.launch {
+            beginConsole("Bootstrap OpenSSH, SFTP & Tools")
             setBusy(true, "Memasang OpenSSH, SFTP & tools...")
-            if (ensureRoot() != null) {
-                chroot.bootstrapSshAndTools { line -> logs.info("Bootstrap", line) }
+            val code = if (ensureRoot() != null) {
+                chroot.bootstrapSshAndTools { line ->
+                    appendConsole(line)
+                    logs.info("Bootstrap", line)
+                }.exitCode
+            } else {
+                appendConsole("ERROR: Akses root tidak tersedia.")
+                1
             }
+            endConsole(code)
             refreshAll()
             setBusy(false, "")
         }
@@ -238,10 +303,15 @@ class VpsController private constructor(private val appContext: Context) {
 
     fun startSsh() {
         scope.launch {
+            beginConsole("Start OpenSSH Server")
             setBusy(true, "Menyalakan OpenSSH server...")
-            if (ensureRoot() != null) {
-                chroot.startSshd()
+            val code = if (ensureRoot() != null) {
+                chroot.startSshd { appendConsole(it) }.exitCode
+            } else {
+                appendConsole("ERROR: Akses root tidak tersedia.")
+                1
             }
+            endConsole(code)
             refreshAll()
             setBusy(false, "")
         }
@@ -249,10 +319,15 @@ class VpsController private constructor(private val appContext: Context) {
 
     fun stopSsh() {
         scope.launch {
+            beginConsole("Stop OpenSSH Server")
             setBusy(true, "Menghentikan OpenSSH server...")
-            if (ensureRoot() != null) {
-                chroot.stopSshd()
+            val code = if (ensureRoot() != null) {
+                chroot.stopSshd { appendConsole(it) }.exitCode
+            } else {
+                appendConsole("ERROR: Akses root tidak tersedia.")
+                1
             }
+            endConsole(code)
             refreshAll()
             setBusy(false, "")
         }
@@ -261,11 +336,18 @@ class VpsController private constructor(private val appContext: Context) {
     fun deleteRootfs() {
         if (_state.value.busy) return
         scope.launch {
+            beginConsole("Hapus Rootfs Linux")
             setBusy(true, "Menghapus rootfs Linux...")
             tunnel.stopTunnel()
-            if (ensureRoot() != null) {
-                chroot.deleteRootfs()
+            val code = if (ensureRoot() != null) {
+                val res = chroot.deleteRootfs()
+                appendConsole(res.combined.ifBlank { "Rootfs dihapus." })
+                res.exitCode
+            } else {
+                appendConsole("ERROR: Akses root tidak tersedia.")
+                1
             }
+            endConsole(code)
             refreshAll()
             setBusy(false, "")
         }
@@ -274,10 +356,18 @@ class VpsController private constructor(private val appContext: Context) {
     fun installStackAsync(stack: PackageStack) {
         if (_state.value.busy) return
         scope.launch {
+            beginConsole("Install ${stack.title}")
             setBusy(true, "Memasang ${stack.title}...")
-            if (ensureRoot() != null) {
-                chroot.installPackageStack(stack) { line -> logs.info("APK", line) }
+            val code = if (ensureRoot() != null) {
+                chroot.installPackageStack(stack) { line ->
+                    appendConsole(line)
+                    logs.info("APK", line)
+                }.exitCode
+            } else {
+                appendConsole("ERROR: Akses root tidak tersedia.")
+                1
             }
+            endConsole(code)
             refreshAll()
             setBusy(false, "")
         }
@@ -286,12 +376,90 @@ class VpsController private constructor(private val appContext: Context) {
     fun installCloudflaredAsync() {
         if (_state.value.busy) return
         scope.launch {
+            beginConsole("Install cloudflared")
             setBusy(true, "Memasang cloudflared...")
-            if (ensureRoot() != null) {
-                tunnel.installCloudflared { line -> logs.info("Tunnel", line) }
+            val code = if (ensureRoot() != null) {
+                tunnel.installCloudflared { line ->
+                    appendConsole(line)
+                    logs.info("Tunnel", line)
+                }.exitCode
+            } else {
+                appendConsole("ERROR: Akses root tidak tersedia.")
+                1
             }
+            endConsole(code)
             refreshAll()
             setBusy(false, "")
+        }
+    }
+
+    fun clearInstallConsole() {
+        synchronized(consoleLock) {
+            consoleBuffer.clear()
+            _state.value = _state.value.copy(installConsole = InstallConsoleState())
+        }
+    }
+
+    fun formatInstallConsoleText(): String {
+        return _state.value.installConsole.lines.joinToString("\n") { it.text }
+    }
+
+    private fun beginConsole(title: String) {
+        synchronized(consoleLock) {
+            consoleBuffer.clear()
+            val header = ConsoleLine(
+                id = consoleIdGen.getAndIncrement(),
+                text = "==> Memulai: $title",
+                kind = ConsoleKind.STEP,
+            )
+            consoleBuffer.addLast(header)
+            _state.value = _state.value.copy(
+                installConsole = InstallConsoleState(
+                    title = title,
+                    running = true,
+                    exitCode = null,
+                    lines = consoleBuffer.toList(),
+                ),
+            )
+        }
+    }
+
+    private fun appendConsole(rawLine: String) {
+        val text = rawLine.trimEnd()
+        if (text.isEmpty()) return
+        val kind = classifyConsoleLine(text)
+        synchronized(consoleLock) {
+            if (consoleBuffer.size >= MAX_CONSOLE_LINES) {
+                consoleBuffer.removeFirst()
+            }
+            consoleBuffer.addLast(
+                ConsoleLine(
+                    id = consoleIdGen.getAndIncrement(),
+                    text = text,
+                    kind = kind,
+                ),
+            )
+            val current = _state.value.installConsole
+            _state.value = _state.value.copy(
+                installConsole = current.copy(lines = consoleBuffer.toList()),
+            )
+        }
+    }
+
+    private fun endConsole(exitCode: Int) {
+        appendConsole(
+            if (exitCode == 0) "OK: Selesai dengan status sukses (exit 0)."
+            else "ERROR: Proses berhenti dengan error (exit $exitCode).",
+        )
+        synchronized(consoleLock) {
+            val current = _state.value.installConsole
+            _state.value = _state.value.copy(
+                installConsole = current.copy(
+                    running = false,
+                    exitCode = exitCode,
+                    lines = consoleBuffer.toList(),
+                ),
+            )
         }
     }
 
@@ -350,12 +518,33 @@ class VpsController private constructor(private val appContext: Context) {
     }
 
     companion object {
+        private const val MAX_CONSOLE_LINES = 400
+
         @Volatile
         private var instance: VpsController? = null
 
         fun get(context: Context): VpsController {
             return instance ?: synchronized(this) {
                 instance ?: VpsController(context.applicationContext).also { instance = it }
+            }
+        }
+
+        fun classifyConsoleLine(line: String): ConsoleKind {
+            return when {
+                line.startsWith("==>") -> ConsoleKind.STEP
+                line.startsWith("OK:") -> ConsoleKind.OK
+                line.startsWith("ERROR:") -> ConsoleKind.ERR
+                line.startsWith("WARN:") -> ConsoleKind.WARN
+                line.contains("berhasil", ignoreCase = true) -> ConsoleKind.OK
+                line.contains("ERROR:", ignoreCase = true) ||
+                    line.contains("unable to select packages", ignoreCase = true) ||
+                    line.contains("permission denied", ignoreCase = true) ||
+                    line.contains("no space left", ignoreCase = true) ||
+                    line.contains("temporary error", ignoreCase = true) ||
+                    line.contains("timeout", ignoreCase = true) ||
+                    line.contains("gagal", ignoreCase = true) -> ConsoleKind.ERR
+                line.contains("warning", ignoreCase = true) -> ConsoleKind.WARN
+                else -> ConsoleKind.OUT
             }
         }
     }
