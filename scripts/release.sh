@@ -23,7 +23,7 @@ fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-REPO="Aswhalen82/3D"
+REPO="Aswhalen82/PocketVPS"
 TAG="v$VERSION"
 # Sidik jari sertifikat kunci rilis aktif (docs/KEYS.md).
 KEY_FPR="06e63de3fbb331b92ff71750f99095a86b3597e40d75dd374c48f7738405c8a5"

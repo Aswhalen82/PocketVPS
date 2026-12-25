@@ -4,9 +4,7 @@ Dokumen ini **tidak berisi rahasia/password** — hanya identitas kunci rilis ak
 
 ## Kenapa File `.jks` Tidak Disimpan di Repo?
 
-Android hanya menerima update APK jika sertifikat penandatangannya sama dengan versi yang sudah terpasang. Jika repository suatu saat diubah menjadi `Public`, file `.jks` yang ada di repo akan bocor ke siapa pun.
-
-> **Catatan riwayat git**: File `app/keystore/` sempat ter-commit di `d578747` sebelum dihapus pada commit berikutnya. Selama repo `Aswhalen82/3D` tetap **Private**, ini aman untuk pemakaian pribadi. Jika suatu saat ingin menjadikan repo **Public**, bersihkan riwayat git atau buat keystore baru sebelum mempublikasikan repo.
+Android hanya menerima update APK jika sertifikat penandatangannya sama dengan versi yang sudah terpasang. Karena itu file `.jks` dan password tidak disimpan di dalam repository agar tetap aman pada repo publik maupun privat.
 
 ## Identitas Kunci Aktif
 
