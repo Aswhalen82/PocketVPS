@@ -128,7 +128,7 @@ class LogStore(
             "(?i)(Basic\\s+)[A-Za-z0-9+/=]{8,}",
         )
         private val GITHUB_TOKEN_REGEX = Regex(
-            "\\b(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\\b",
+            "\\b(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|pvps_[A-Fa-f0-9]{16,})\\b",
         )
         private val JWT_REGEX = Regex(
             "\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{8,}\\b",

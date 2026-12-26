@@ -185,6 +185,10 @@ class InteractiveTerminalSession(
         }
     }
 
+    fun sendAltKey(ch: Char) {
+        sendRaw("\u001B$ch")
+    }
+
     fun clear() {
         synchronized(bufLock) {
             outputBuf.setLength(0)
@@ -310,13 +314,66 @@ class TerminalSessionManager(
     }
 }
 
+data class TerminalThemePreset(
+    val id: String,
+    val label: String,
+    val bg: Color,
+    val fg: Color,
+    val barBg: Color,
+    val accent: Color,
+    val prompt: Color,
+)
+
+object TerminalThemes {
+    val OBSIDIAN = TerminalThemePreset(
+        id = "obsidian",
+        label = "Obsidian",
+        bg = Color(0xFF05080D),
+        fg = Color(0xFFE6EDF7),
+        barBg = Color(0xFF0B1220),
+        accent = Color(0xFF22D3EE),
+        prompt = Color(0xFF10B981),
+    )
+    val DRACULA = TerminalThemePreset(
+        id = "dracula",
+        label = "Dracula",
+        bg = Color(0xFF1E1F29),
+        fg = Color(0xFFF8F8F2),
+        barBg = Color(0xFF282A36),
+        accent = Color(0xFFBD93F9),
+        prompt = Color(0xFF50FA7B),
+    )
+    val MATRIX = TerminalThemePreset(
+        id = "matrix",
+        label = "Matrix",
+        bg = Color(0xFF020904),
+        fg = Color(0xFF7CFFA5),
+        barBg = Color(0xFF05140A),
+        accent = Color(0xFF22C55E),
+        prompt = Color(0xFF4ADE80),
+    )
+    val SOLARIZED = TerminalThemePreset(
+        id = "solarized",
+        label = "Solarized",
+        bg = Color(0xFF002B36),
+        fg = Color(0xFFEEE8D5),
+        barBg = Color(0xFF073642),
+        accent = Color(0xFF268BD2),
+        prompt = Color(0xFF859900),
+    )
+
+    val ALL = listOf(OBSIDIAN, DRACULA, MATRIX, SOLARIZED)
+
+    fun byId(id: String?): TerminalThemePreset = ALL.find { it.id == id } ?: OBSIDIAN
+}
+
 object AnsiParser {
     private val ANSI_REGEX = Regex("\u001B\\[[0-9;?]*[A-Za-z]|\u001B\\][^\u0007]*\u0007")
     private val SGR_CODE_REGEX = Regex("\u001B\\[([0-9;]*)m")
 
     private val DEFAULT_FG = Color(0xFFE6EDF7)
 
-    private fun fgColorFor(code: Int): Color? = when (code) {
+    private fun fgColorFor(code: Int, defaultFg: Color): Color? = when (code) {
         30, 90 -> Color(0xFF64748B)
         31, 91 -> Color(0xFFF43F5E)
         32, 92 -> Color(0xFF10B981)
@@ -325,17 +382,38 @@ object AnsiParser {
         35, 95 -> Color(0xFFC084FC)
         36, 96 -> Color(0xFF22D3EE)
         37, 97 -> Color(0xFFF8FAFC)
-        39 -> DEFAULT_FG
+        39 -> defaultFg
         else -> null
     }
 
     fun stripAnsi(input: String): String = ANSI_REGEX.replace(input, "")
 
-    fun toAnnotatedString(raw: String): AnnotatedString {
+    fun countMatches(rawText: String, query: String): Int {
+        val q = query.trim()
+        if (q.isEmpty()) return 0
+        val plain = stripAnsi(rawText)
+        var count = 0
+        var idx = 0
+        while (true) {
+            val found = plain.indexOf(q, startIndex = idx, ignoreCase = true)
+            if (found < 0) break
+            count++
+            idx = found + q.length
+        }
+        return count
+    }
+
+    fun toAnnotatedString(
+        raw: String,
+        defaultFg: Color = DEFAULT_FG,
+        searchQuery: String = "",
+    ): AnnotatedString {
         // First strip non-SGR sequences (cursor moves, OSC window titles), preserving SGR '...m'
         val cleaned = raw.replace(Regex("\u001B\\][^\u0007]*\u0007|\u001B\\[[0-9;?]*[A-Za-ln-z]"), "")
+        val q = searchQuery.trim()
+        val plainBuf = StringBuilder()
         return buildAnnotatedString {
-            var currentColor = DEFAULT_FG
+            var currentColor = defaultFg
             var bold = false
             var lastIdx = 0
 
@@ -343,6 +421,7 @@ object AnsiParser {
                 if (text.isEmpty()) return
                 val start = length
                 append(text)
+                plainBuf.append(text)
                 addStyle(
                     SpanStyle(
                         color = currentColor,
@@ -357,16 +436,16 @@ object AnsiParser {
                 appendStyled(cleaned.substring(lastIdx, match.range.first))
                 val params = match.groupValues[1]
                 if (params.isEmpty()) {
-                    currentColor = DEFAULT_FG
+                    currentColor = defaultFg
                     bold = false
                 } else {
                     params.split(';').forEach { p ->
                         val code = p.toIntOrNull() ?: 0
                         when {
-                            code == 0 -> { currentColor = DEFAULT_FG; bold = false }
+                            code == 0 -> { currentColor = defaultFg; bold = false }
                             code == 1 -> bold = true
                             code == 22 -> bold = false
-                            else -> fgColorFor(code)?.let { currentColor = it }
+                            else -> fgColorFor(code, defaultFg)?.let { currentColor = it }
                         }
                     }
                 }
@@ -374,6 +453,25 @@ object AnsiParser {
             }
             if (lastIdx < cleaned.length) {
                 appendStyled(cleaned.substring(lastIdx))
+            }
+
+            if (q.isNotEmpty()) {
+                val full = plainBuf.toString()
+                var idx = 0
+                while (true) {
+                    val found = full.indexOf(q, startIndex = idx, ignoreCase = true)
+                    if (found < 0) break
+                    addStyle(
+                        SpanStyle(
+                            background = Color(0xFFFACC15),
+                            color = Color(0xFF090D16),
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        found,
+                        found + q.length,
+                    )
+                    idx = found + q.length
+                }
             }
         }
     }

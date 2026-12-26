@@ -1494,6 +1494,7 @@ EOF
                 approxSize = "~4 MB",
                 pkgManager = "apk",
                 recommended = true,
+                ramEstimateMb = 64,
             ),
             DistroPreset(
                 id = "ubuntu24",
@@ -1502,6 +1503,7 @@ EOF
                 description = "glibc penuh (.tar.gz). Paling kompatibel untuk modul npm native, sharp, Bot WA & script Linux.",
                 approxSize = "~30 MB",
                 pkgManager = "apt",
+                ramEstimateMb = 180,
             ),
             DistroPreset(
                 id = "debian12",
@@ -1510,6 +1512,7 @@ EOF
                 description = "Standar server VPS stabil jangka panjang (LXC .tar.xz).",
                 approxSize = "~80 MB",
                 pkgManager = "apt",
+                ramEstimateMb = 150,
             ),
             DistroPreset(
                 id = "debian13",
@@ -1518,6 +1521,7 @@ EOF
                 description = "Debian versi baru dengan paket modern (LXC .tar.xz).",
                 approxSize = "~85 MB",
                 pkgManager = "apt",
+                ramEstimateMb = 160,
             ),
             DistroPreset(
                 id = "kali",
@@ -1526,6 +1530,7 @@ EOF
                 description = "Berbasis Debian rolling untuk kebutuhan lab jaringan & pentest legal (LXC .tar.xz).",
                 approxSize = "~110 MB",
                 pkgManager = "apt",
+                ramEstimateMb = 256,
             ),
             DistroPreset(
                 id = "arch",
@@ -1534,6 +1539,7 @@ EOF
                 description = "Paket selalu paling baru dengan pacman (LXC .tar.xz).",
                 approxSize = "~130 MB",
                 pkgManager = "pacman",
+                ramEstimateMb = 192,
             ),
         )
 
@@ -1546,6 +1552,7 @@ EOF
                 aptPackages = listOf("nginx", "unzip", "jq"),
                 pacmanPackages = listOf("nginx", "unzip", "jq"),
                 verifyCommand = "mkdir -p /run/nginx && nginx -v 2>&1",
+                ramEstimateMb = 48,
             ),
             PackageStack(
                 id = "node",
@@ -1555,6 +1562,7 @@ EOF
                 aptPackages = listOf("nodejs", "npm"),
                 pacmanPackages = listOf("nodejs", "npm"),
                 verifyCommand = "node -v && npm -v",
+                ramEstimateMb = 128,
             ),
             PackageStack(
                 id = "wabot",
@@ -1565,6 +1573,7 @@ EOF
                 pacmanPackages = listOf("nodejs", "npm", "git", "ffmpeg", "imagemagick", "libwebp", "tmux", "screen"),
                 postInstallCommand = "if ! command -v pm2 >/dev/null 2>&1; then npm install -g pm2 --no-audit --no-fund; fi",
                 verifyCommand = "node -v && ffmpeg -version | head -n1 && pm2 -v",
+                ramEstimateMb = 256,
             ),
             PackageStack(
                 id = "pm2",
@@ -1575,6 +1584,7 @@ EOF
                 pacmanPackages = listOf("nodejs", "npm", "tmux", "screen", "jq"),
                 postInstallCommand = "npm install -g pm2 --no-audit --no-fund",
                 verifyCommand = "pm2 -v",
+                ramEstimateMb = 128,
             ),
             PackageStack(
                 id = "python",
@@ -1584,6 +1594,7 @@ EOF
                 aptPackages = listOf("python3", "python3-pip", "python3-venv"),
                 pacmanPackages = listOf("python", "python-pip"),
                 verifyCommand = "python3 --version && (pip3 --version || python3 -m pip --version)",
+                ramEstimateMb = 96,
             ),
             PackageStack(
                 id = "php",
@@ -1593,6 +1604,7 @@ EOF
                 aptPackages = listOf("php", "php-fpm", "php-curl", "php-mbstring", "php-mysql", "php-sqlite3", "composer"),
                 pacmanPackages = listOf("php", "php-fpm", "composer"),
                 verifyCommand = "(php -v || php83 -v) | head -n1",
+                ramEstimateMb = 128,
             ),
             PackageStack(
                 id = "dev",
@@ -1602,6 +1614,7 @@ EOF
                 aptPackages = listOf("git", "build-essential", "tmux", "unzip", "zip", "rsync", "jq"),
                 pacmanPackages = listOf("git", "base-devel", "tmux", "unzip", "zip", "rsync", "jq"),
                 verifyCommand = "git --version && gcc --version | head -n1 && tmux -V",
+                ramEstimateMb = 160,
             ),
             PackageStack(
                 id = "db",
@@ -1611,6 +1624,7 @@ EOF
                 aptPackages = listOf("sqlite3", "redis-server", "mariadb-client"),
                 pacmanPackages = listOf("sqlite", "redis", "mariadb-clients"),
                 verifyCommand = "sqlite3 --version && redis-server --version",
+                ramEstimateMb = 192,
             ),
             PackageStack(
                 id = "go",
@@ -1620,8 +1634,18 @@ EOF
                 aptPackages = listOf("golang"),
                 pacmanPackages = listOf("go"),
                 verifyCommand = "go version",
+                ramEstimateMb = 160,
             ),
         )
+
+        fun evaluateRamFit(requiredMb: Int, availMb: Long): com.pocketvps.app.model.RamFit {
+            if (availMb <= 0L) return com.pocketvps.app.model.RamFit.OK
+            return when {
+                availMb < requiredMb -> com.pocketvps.app.model.RamFit.LOW
+                availMb < (requiredMb * 3L) / 2L -> com.pocketvps.app.model.RamFit.TIGHT
+                else -> com.pocketvps.app.model.RamFit.OK
+            }
+        }
 
         fun buildChrootExecCommand(command: String, rootfsDir: String = ROOTFS_DIR): String {
             val innerScript = buildString {

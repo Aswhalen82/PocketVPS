@@ -129,6 +129,34 @@ class VpsPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_LOGS_MEMORY_ONLY, false)
         set(value) = prefs.edit().putBoolean(KEY_LOGS_MEMORY_ONLY, value).apply()
 
+    var apiToken: String
+        get() = prefs.getString(KEY_API_TOKEN, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_API_TOKEN, value.trim()).apply()
+
+    var viewerPassword: String
+        get() = prefs.getString(KEY_VIEWER_PASSWORD, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_VIEWER_PASSWORD, value.trim()).apply()
+
+    var batteryGuardEnabled: Boolean
+        get() = prefs.getBoolean(KEY_BATTERY_GUARD_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_BATTERY_GUARD_ENABLED, value).apply()
+
+    var batteryGuardMinPct: Int
+        get() = prefs.getInt(KEY_BATTERY_GUARD_MIN_PCT, 15).coerceIn(5, 50)
+        set(value) = prefs.edit().putInt(KEY_BATTERY_GUARD_MIN_PCT, value.coerceIn(5, 50)).apply()
+
+    var batteryGuardMaxTempC: Float
+        get() = prefs.getFloat(KEY_BATTERY_GUARD_MAX_TEMP, 45f).coerceIn(38f, 60f)
+        set(value) = prefs.edit().putFloat(KEY_BATTERY_GUARD_MAX_TEMP, value.coerceIn(38f, 60f)).apply()
+
+    var batteryGuardAction: String
+        get() = prefs.getString(KEY_BATTERY_GUARD_ACTION, "alert").orEmpty().ifBlank { "alert" }
+        set(value) = prefs.edit().putString(KEY_BATTERY_GUARD_ACTION, value).apply()
+
+    var terminalTheme: String
+        get() = prefs.getString(KEY_TERMINAL_THEME, "obsidian").orEmpty().ifBlank { "obsidian" }
+        set(value) = prefs.edit().putString(KEY_TERMINAL_THEME, value).apply()
+
     companion object {
         private const val PREFS_NAME = "pocketvps_prefs"
         private const val KEY_WEB_PORT = "web_port"
@@ -146,6 +174,13 @@ class VpsPrefs(context: Context) {
         private const val KEY_BACKUP_RETENTION = "backup_retention"
         private const val KEY_LAST_BACKUP_AT = "last_backup_at"
         private const val KEY_LOGS_MEMORY_ONLY = "logs_in_memory_only"
+        private const val KEY_API_TOKEN = "api_token"
+        private const val KEY_VIEWER_PASSWORD = "viewer_password"
+        private const val KEY_BATTERY_GUARD_ENABLED = "battery_guard_enabled"
+        private const val KEY_BATTERY_GUARD_MIN_PCT = "battery_guard_min_pct"
+        private const val KEY_BATTERY_GUARD_MAX_TEMP = "battery_guard_max_temp"
+        private const val KEY_BATTERY_GUARD_ACTION = "battery_guard_action"
+        private const val KEY_TERMINAL_THEME = "terminal_theme"
         private const val KEY_AUTO_START_BOOT = "auto_start_boot"
         private const val KEY_AUTO_MOUNT = "auto_mount"
         private const val KEY_AUTO_START_SSH = "auto_start_ssh"
@@ -167,6 +202,12 @@ class VpsPrefs(context: Context) {
                     append(PASSWORD_CHARS[random.nextInt(PASSWORD_CHARS.length)])
                 }
             }
+        }
+
+        fun generateApiToken(): String {
+            val bytes = ByteArray(16)
+            random.nextBytes(bytes)
+            return "pvps_" + bytes.joinToString("") { "%02x".format(it) }
         }
     }
 }

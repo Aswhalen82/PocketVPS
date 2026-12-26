@@ -37,7 +37,7 @@ class AdminHttpServer(
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private val workers = Executors.newFixedThreadPool(16)
-    private val sessions = ConcurrentHashMap<String, Long>()
+    private val sessions = ConcurrentHashMap<String, SessionInfo>()
     private val loginFailures = ConcurrentHashMap<String, FailureBucket>()
     private val random = SecureRandom()
 
@@ -172,15 +172,21 @@ class AdminHttpServer(
             return
         }
 
-        // Protected API check
-        if (!isAuthorized(headers)) {
-            sendJson(output, 401, "Unauthorized", JSONObject().put("error", "Sesi tidak valid. Silakan login kembali."))
+        // Protected API check (supports Admin/Viewer session cookies and Bearer API token)
+        val role = resolveAuthRole(headers)
+        if (role == null) {
+            sendJson(output, 401, "Unauthorized", JSONObject().put("error", "Sesi atau API token tidak valid. Silakan login kembali."))
+            return
+        }
+        if (role == ROLE_VIEWER && !isViewerAllowed(method, path)) {
+            sendJson(output, 403, "Forbidden", JSONObject().put("error", "Akun Viewer hanya memiliki akses baca (read-only)."))
             return
         }
 
         when {
             path == "/api/status" && method == "GET" -> {
-                sendJson(output, 200, "OK", JsonCodec.stateToJson(controller.state.value))
+                val payload = JsonCodec.stateToJson(controller.state.value).put("authRole", role)
+                sendJson(output, 200, "OK", payload)
             }
 
             path == "/api/logs" && method == "GET" -> {
@@ -518,7 +524,12 @@ class AdminHttpServer(
 
         val json = readJsonBody(bodyStream, contentLength)
         val submitted = json.optString("password", "")
-        if (!constantTimeEquals(submitted, prefs.adminPassword)) {
+        val role = when {
+            constantTimeEquals(submitted, prefs.adminPassword) -> ROLE_ADMIN
+            prefs.viewerPassword.isNotBlank() && constantTimeEquals(submitted, prefs.viewerPassword) -> ROLE_VIEWER
+            else -> null
+        }
+        if (role == null) {
             val current = loginFailures.getOrPut(clientIp) { FailureBucket() }
             current.count++
             if (current.count >= MAX_LOGIN_FAILURES) {
@@ -526,19 +537,19 @@ class AdminHttpServer(
                 current.count = 0
             }
             logs.warn(TAG, "Login Web Panel gagal dari $clientIp")
-            sendJson(output, 401, "Unauthorized", JSONObject().put("error", "Password admin salah."))
+            sendJson(output, 401, "Unauthorized", JSONObject().put("error", "Password salah."))
             return
         }
 
         loginFailures.remove(clientIp)
         val token = generateSessionToken()
-        sessions[token] = now + SESSION_TTL_MS
-        logs.info(TAG, "Login Web Panel berhasil dari $clientIp")
+        sessions[token] = SessionInfo(role = role, expiresAt = now + SESSION_TTL_MS)
+        logs.info(TAG, "Login Web Panel berhasil ($role) dari $clientIp")
         sendJson(
             output,
             200,
             "OK",
-            JSONObject().put("ok", true).put("token", token),
+            JSONObject().put("ok", true).put("token", token).put("role", role),
             extraHeaders = mapOf(
                 "Set-Cookie" to "pvps_session=$token; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000L}",
             ),
@@ -693,14 +704,32 @@ class AdminHttpServer(
         }
     }
 
-    private fun isAuthorized(headers: Map<String, String>): Boolean {
-        val token = extractToken(headers) ?: return false
-        val expiry = sessions[token] ?: return false
-        if (System.currentTimeMillis() > expiry) {
-            sessions.remove(token)
-            return false
+    private fun resolveAuthRole(headers: Map<String, String>): String? {
+        val auth = headers["authorization"]
+        if (auth != null && auth.startsWith("Bearer ", ignoreCase = true)) {
+            val bearer = auth.substring(7).trim()
+            if (bearer.isNotEmpty() && prefs.apiToken.isNotBlank() && constantTimeEquals(bearer, prefs.apiToken)) {
+                return ROLE_ADMIN
+            }
+            if (bearer.isNotEmpty()) {
+                val info = sessions[bearer]
+                if (info != null) {
+                    if (System.currentTimeMillis() > info.expiresAt) {
+                        sessions.remove(bearer)
+                        return null
+                    }
+                    return info.role
+                }
+            }
+            return null
         }
-        return true
+        val token = extractToken(headers) ?: return null
+        val info = sessions[token] ?: return null
+        if (System.currentTimeMillis() > info.expiresAt) {
+            sessions.remove(token)
+            return null
+        }
+        return info.role
     }
 
     private fun extractToken(headers: Map<String, String>): String? {
@@ -797,16 +826,34 @@ class AdminHttpServer(
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
+    private data class SessionInfo(val role: String, val expiresAt: Long)
     private data class FailureBucket(var count: Int = 0, var blockedUntil: Long = 0L)
 
     companion object {
         const val TAG = "WebPanel"
+        const val ROLE_ADMIN = "admin"
+        const val ROLE_VIEWER = "viewer"
         private const val MAX_HEADER_BYTES = 64 * 1024
         private const val MAX_JSON_BYTES = 2L * 1024 * 1024
         private const val MAX_UPLOAD_BYTES = 100L * 1024 * 1024
         private const val SESSION_TTL_MS = 24L * 60 * 60 * 1000
         private const val MAX_LOGIN_FAILURES = 6
         private const val LOCKOUT_MS = 30_000L
+
+        private val VIEWER_ALLOWED_GET_PATHS = setOf(
+            "/api/health",
+            "/api/status",
+            "/api/logs",
+            "/api/files",
+            "/api/files/read",
+            "/api/files/search",
+            "/api/toolbox/status",
+        )
+
+        fun isViewerAllowed(method: String, path: String): Boolean {
+            if (path == "/api/logout") return true
+            return method.equals("GET", ignoreCase = true) && path in VIEWER_ALLOWED_GET_PATHS
+        }
 
         fun constantTimeEquals(a: String, b: String): Boolean {
             val md = MessageDigest.getInstance("SHA-256")

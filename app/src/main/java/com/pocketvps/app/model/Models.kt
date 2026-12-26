@@ -173,6 +173,23 @@ enum class RuntimeMode(val id: String, val label: String, val shortLabel: String
     }
 }
 
+enum class RamFit {
+    OK,
+    TIGHT,
+    LOW,
+}
+
+data class AppUpdateInfo(
+    val currentVersion: String = "",
+    val latestTag: String = "",
+    val releaseUrl: String = "",
+    val apkDownloadUrl: String = "",
+    val sha256Url: String = "",
+    val apkName: String = "",
+    val notes: String = "",
+    val updateAvailable: Boolean = false,
+)
+
 data class VpsState(
     val serviceRunning: Boolean = false,
     val webServerRunning: Boolean = false,
@@ -197,6 +214,13 @@ data class VpsState(
     val backupSchedule: String = "off",
     val backupRetention: Int = 3,
     val lastBackupAtMs: Long = 0L,
+    val batteryGuardEnabled: Boolean = true,
+    val batteryGuardMinPct: Int = 15,
+    val batteryGuardMaxTempC: Float = 45f,
+    val batteryGuardAction: String = "alert",
+    val batteryGuardActive: Boolean = false,
+    val batteryGuardReason: String = "",
+    val updateInfo: AppUpdateInfo = AppUpdateInfo(),
     val shizukuStatus: ShizukuStatus = ShizukuStatus(),
     val busy: Boolean = false,
     val busyMessage: String = "",
@@ -240,6 +264,7 @@ data class DistroPreset(
     val approxSize: String,
     val pkgManager: String,
     val recommended: Boolean = false,
+    val ramEstimateMb: Int = 64,
 )
 
 data class PackageStack(
@@ -251,6 +276,7 @@ data class PackageStack(
     val pacmanPackages: List<String> = apkPackages,
     val verifyCommand: String = "",
     val postInstallCommand: String = "",
+    val ramEstimateMb: Int = 64,
 )
 
 data class ShellResult(

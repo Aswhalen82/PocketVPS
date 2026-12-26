@@ -98,13 +98,20 @@ class VpsForegroundService : Service() {
             var tick = 0
             while (isActive) {
                 controller.sampleMetricsOnly()
-                checkThermalAlert()
+                val guardTriggered = checkBatteryGuardAndThermal()
+                if (guardTriggered == "stop_server") {
+                    stopAll()
+                    stopSelf()
+                    break
+                }
                 if (tick % 6 == 0) {
                     controller.refreshAll()
                     val s = controller.state.value
                     val runtimeReady = if (s.activeRuntime == "proot") s.prootAvailable else s.root.available
                     if (runtimeReady && s.rootfs.installed && !s.busy) {
-                        controller.supervisor.tick()
+                        if (!s.batteryGuardActive) {
+                            controller.supervisor.tick()
+                        }
                         if (com.pocketvps.app.core.VpsToolboxManager.isBackupDue(
                                 controller.prefs.backupSchedule,
                                 controller.prefs.lastBackupAtMs,
@@ -169,8 +176,44 @@ class VpsForegroundService : Service() {
         wifiLock = null
     }
 
-    private fun checkThermalAlert() {
-        val m = controller.state.value.metrics
+    private suspend fun checkBatteryGuardAndThermal(): String {
+        val s = controller.state.value
+        val m = s.metrics
+        val decision = com.pocketvps.app.core.BatteryGuard.evaluate(
+            batteryPercent = m.batteryPercent,
+            isCharging = m.isCharging,
+            batteryTempC = m.batteryTempC,
+            enabled = controller.prefs.batteryGuardEnabled,
+            minBatteryPct = controller.prefs.batteryGuardMinPct,
+            maxTempC = controller.prefs.batteryGuardMaxTempC,
+            configuredAction = controller.prefs.batteryGuardAction,
+            currentlyActive = s.batteryGuardActive,
+        )
+        if (decision.action == "recover") {
+            controller.setBatteryGuardStatus(false, "")
+            controller.logs.ok("BatteryGuard", decision.reason)
+            return "none"
+        }
+        if (decision.active) {
+            controller.setBatteryGuardStatus(true, decision.reason)
+            if (System.currentTimeMillis() - lastThermalAlertMs > 300_000L) {
+                lastThermalAlertMs = System.currentTimeMillis()
+                controller.logs.warn("BatteryGuard", decision.reason)
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val alert = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_server)
+                    .setContentTitle("Battery Guard Aktif")
+                    .setContentText(decision.reason)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setAutoCancel(true)
+                    .build()
+                nm.notify(ALERT_NOTIF_ID, alert)
+            }
+            if (decision.action == com.pocketvps.app.core.BatteryGuard.ACTION_PAUSE_APPS && !s.batteryGuardActive) {
+                controller.pauseRunningAppsForGuard()
+            }
+            return decision.action
+        }
         if (m.thermalWarning && System.currentTimeMillis() - lastThermalAlertMs > 300_000L) {
             lastThermalAlertMs = System.currentTimeMillis()
             controller.logs.warn("Thermal", "Suhu baterai tinggi: ${m.batteryTempC}°C (batas ${controller.prefs.thermalLimitC}°C)")
@@ -184,6 +227,7 @@ class VpsForegroundService : Service() {
                 .build()
             nm.notify(ALERT_NOTIF_ID, alert)
         }
+        return "none"
     }
 
     private fun updateNotification() {

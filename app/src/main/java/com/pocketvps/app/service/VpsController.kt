@@ -36,6 +36,7 @@ class VpsController private constructor(private val appContext: Context) {
     )
     val monitor = SystemMonitor(appContext)
     val chroot = ChrootManager(appContext, prefs, logs)
+    val ociPuller = com.pocketvps.app.core.OciImagePuller(appContext, chroot, logs)
     val deployer = com.pocketvps.app.core.AppDeployManager(appContext, chroot, logs)
     val supervisor = com.pocketvps.app.core.ProcessSupervisor(deployer, logs)
     val toolbox = com.pocketvps.app.core.VpsToolboxManager(appContext, chroot, logs)
@@ -74,6 +75,10 @@ class VpsController private constructor(private val appContext: Context) {
             backupSchedule = prefs.backupSchedule,
             backupRetention = prefs.backupRetention,
             lastBackupAtMs = prefs.lastBackupAtMs,
+            batteryGuardEnabled = prefs.batteryGuardEnabled,
+            batteryGuardMinPct = prefs.batteryGuardMinPct,
+            batteryGuardMaxTempC = prefs.batteryGuardMaxTempC,
+            batteryGuardAction = prefs.batteryGuardAction,
         ),
     )
     val state: StateFlow<VpsState> = _state.asStateFlow()
@@ -136,6 +141,10 @@ class VpsController private constructor(private val appContext: Context) {
             backupSchedule = prefs.backupSchedule,
             backupRetention = prefs.backupRetention,
             lastBackupAtMs = prefs.lastBackupAtMs,
+            batteryGuardEnabled = prefs.batteryGuardEnabled,
+            batteryGuardMinPct = prefs.batteryGuardMinPct,
+            batteryGuardMaxTempC = prefs.batteryGuardMaxTempC,
+            batteryGuardAction = prefs.batteryGuardAction,
         )
     }
 
@@ -847,6 +856,114 @@ class VpsController private constructor(private val appContext: Context) {
             endConsole(res.exitCode)
             refreshShizukuStatus()
             setBusy(false, "")
+        }
+    }
+
+    fun setBatteryGuardStatus(active: Boolean, reason: String) {
+        _state.value = _state.value.copy(
+            batteryGuardActive = active,
+            batteryGuardReason = reason,
+        )
+    }
+
+    suspend fun pauseRunningAppsForGuard() {
+        val apps = runCatching { deployer.listApps() }.getOrDefault(emptyList())
+        apps.filter { it.running }.forEach { app ->
+            logs.warn("BatteryGuard", "Menjeda ${app.name} demi hemat daya/suhu...")
+            deployer.stopApp(app)
+        }
+        refreshAll()
+    }
+
+    fun pullOciImage(rawRef: String, createNewContainer: Boolean = true) {
+        if (_state.value.busy) return
+        val trimmed = rawRef.trim()
+        if (trimmed.isEmpty()) return
+        scope.launch {
+            val parsed = com.pocketvps.app.core.OciImagePuller.parseImageRef(trimmed)
+            beginConsole("Pull OCI Image: ${parsed.repository}:${parsed.tag}")
+            setBusy(true, "Menarik image ${parsed.repository}:${parsed.tag}...")
+            if (!ensureRuntimeReady()) {
+                appendConsole("ERROR: ${runtimeUnavailableMessage()}")
+                endConsole(1)
+                return@launch setBusy(false, "")
+            }
+            if (createNewContainer) {
+                val eff = _state.value.activeRuntime
+                val existing = ChrootManager.parseContainersJson(prefs.containersJson, eff)
+                var finalId = parsed.slug
+                var idx = 2
+                while (existing.any { it.id == finalId }) {
+                    finalId = "${parsed.slug.take(20)}-$idx"
+                    idx++
+                }
+                val path = if (eff == "proot") {
+                    com.pocketvps.app.core.ProotRuntime.resolveProotRootfsDir(appContext.filesDir, finalId).absolutePath
+                } else {
+                    ChrootManager.resolveRootRootfsDir(finalId)
+                }
+                val updated = existing + com.pocketvps.app.model.ContainerInfo(
+                    id = finalId,
+                    name = "${parsed.repository.substringAfterLast('/')}:${parsed.tag}",
+                    runtime = eff,
+                    distro = "OCI ${parsed.repository}:${parsed.tag}",
+                    path = path,
+                )
+                prefs.containersJson = ChrootManager.serializeContainersJson(updated)
+                prefs.activeContainerId = finalId
+                chroot.activeContainerId = finalId
+                chroot.proot.isStarted = false
+                appendConsole("==> Container baru dibuat & diaktifkan: $finalId")
+            }
+            val busybox = if (chroot.useProotMode) "" else _state.value.root.busyboxPath
+            val res = ociPuller.pullImageIntoActiveContainer(
+                rawRef = trimmed,
+                busyboxPath = busybox,
+                onProgress = { p, msg ->
+                    _state.value = _state.value.copy(downloadProgress = p, busyMessage = msg)
+                },
+                onLine = { line -> appendConsole(line) },
+            )
+            endConsole(res.exitCode)
+            refreshAll()
+            setBusy(false, "")
+        }
+    }
+
+    fun checkForAppUpdate(onResult: (Result<com.pocketvps.app.model.AppUpdateInfo>) -> Unit = {}) {
+        scope.launch {
+            val res = com.pocketvps.app.core.AppUpdater.checkLatestRelease()
+            res.getOrNull()?.let { info ->
+                _state.value = _state.value.copy(updateInfo = info)
+                logs.info("Updater", if (info.updateAvailable) "Update tersedia: ${info.latestTag}" else "Sudah versi terbaru (${info.latestTag.ifBlank { info.currentVersion }})")
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                onResult(res)
+            }
+        }
+    }
+
+    fun downloadUpdateApk(
+        info: com.pocketvps.app.model.AppUpdateInfo,
+        onReady: (Result<java.io.File>) -> Unit,
+    ) {
+        if (_state.value.busy) return
+        scope.launch {
+            setBusy(true, "Mengunduh ${info.apkName.ifBlank { info.latestTag }}...")
+            val res = com.pocketvps.app.core.AppUpdater.downloadAndVerifyApk(
+                context = appContext,
+                info = info,
+                onProgress = { p ->
+                    _state.value = _state.value.copy(
+                        downloadProgress = p,
+                        busyMessage = "Mengunduh update (${(p * 100).toInt()}%)...",
+                    )
+                },
+            )
+            setBusy(false, "")
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                onReady(res)
+            }
         }
     }
 

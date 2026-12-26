@@ -72,9 +72,16 @@ fun SettingsScreen(
     var webPort by remember { mutableStateOf(prefs.webPort.toString()) }
     var sshPort by remember { mutableStateOf(prefs.sshPort.toString()) }
     var adminPass by remember { mutableStateOf(prefs.adminPassword) }
+    var viewerPass by remember { mutableStateOf(prefs.viewerPassword) }
+    var apiToken by remember { mutableStateOf(prefs.apiToken) }
     var sshPass by remember { mutableStateOf(prefs.sshRootPassword) }
     var sshPubKey by remember { mutableStateOf(prefs.sshAuthorizedKey) }
     var thermalLimit by remember { mutableStateOf(prefs.thermalLimitC.toInt().toString()) }
+
+    var bgEnabled by remember { mutableStateOf(prefs.batteryGuardEnabled) }
+    var bgMinPct by remember { mutableStateOf(prefs.batteryGuardMinPct.toString()) }
+    var bgMaxTemp by remember { mutableStateOf(prefs.batteryGuardMaxTempC.toInt().toString()) }
+    var bgAction by remember { mutableStateOf(prefs.batteryGuardAction) }
 
     var bindAll by remember { mutableStateOf(prefs.bindAllInterfaces) }
     var autoStartBoot by remember { mutableStateOf(prefs.autoStartBoot) }
@@ -95,6 +102,77 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("Settings & Logs", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+
+        // In-app Self-Updater (GitHub Releases)
+        VpsCard(borderColor = if (state.updateInfo.updateAvailable) AccentEmerald.copy(alpha = 0.65f) else BorderSlate) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Update Aplikasi", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+                    Text(
+                        "Versi terpasang: v${com.pocketvps.app.BuildConfig.VERSION_NAME} (code ${com.pocketvps.app.BuildConfig.VERSION_CODE})",
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = TextMuted,
+                    )
+                }
+                com.pocketvps.app.ui.components.StatusPill(
+                    label = when {
+                        state.updateInfo.updateAvailable -> "BARU: ${state.updateInfo.latestTag}"
+                        state.updateInfo.latestTag.isNotBlank() -> "TERBARU"
+                        else -> "GITHUB"
+                    },
+                    color = if (state.updateInfo.updateAvailable) AccentEmerald else AccentCyan,
+                )
+            }
+            if (state.updateInfo.notes.isNotBlank() && state.updateInfo.updateAvailable) {
+                Spacer(Modifier.height(6.dp))
+                Text(state.updateInfo.notes, fontSize = 11.sp, color = TextMuted, maxLines = 4)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = {
+                        controller.checkForAppUpdate { res ->
+                            res.onSuccess { info ->
+                                Toast.makeText(
+                                    context,
+                                    if (info.updateAvailable) "Update ${info.latestTag} tersedia!" else "Sudah versi terbaru (${info.latestTag.ifBlank { info.currentVersion }})",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, "Gagal cek update: ${err.message}", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    enabled = !state.busy,
+                    modifier = Modifier.weight(1f),
+                ) { Text("Cek Update", fontSize = 12.sp, color = AccentCyan) }
+                if (state.updateInfo.updateAvailable) {
+                    Button(
+                        onClick = {
+                            controller.downloadUpdateApk(state.updateInfo) { res ->
+                                res.onSuccess { file ->
+                                    runCatching {
+                                        context.startActivity(com.pocketvps.app.core.AppUpdater.buildInstallIntent(context, file))
+                                    }.onFailure {
+                                        Toast.makeText(context, "Izinkan install dari sumber ini: ${it.message}", Toast.LENGTH_LONG).show()
+                                    }
+                                }.onFailure { err ->
+                                    Toast.makeText(context, "Gagal unduh update: ${err.message}", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        enabled = !state.busy,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = Color(0xFF04241A)),
+                    ) { Text("Unduh & Pasang", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
 
         VpsCard {
             Text("Mode Runtime (Root / Non-Root)", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
@@ -139,7 +217,7 @@ fun SettingsScreen(
         }
 
         VpsCard {
-            Text("Kredensial & Port", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+            Text("Kredensial, Viewer & API Token", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -163,12 +241,50 @@ fun SettingsScreen(
             OutlinedTextField(
                 value = adminPass,
                 onValueChange = { adminPass = it },
-                label = { Text("Password Web Admin Panel") },
+                label = { Text("Password Web Admin Panel (Full Akses)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(4.dp))
             CopyableRow("Password Panel Aktif", adminPass)
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = viewerPass,
+                onValueChange = { viewerPass = it },
+                label = { Text("Password Viewer Read-Only (Opsional)") },
+                placeholder = { Text("Kosongkan untuk menonaktifkan Viewer") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(6.dp))
+            Text("API Token (Bearer untuk otomasi curl/script)", fontSize = 12.sp, color = TextMuted)
+            Spacer(Modifier.height(4.dp))
+            if (apiToken.isNotBlank()) {
+                CopyableRow("Authorization: Bearer", apiToken)
+            } else {
+                Text("(belum dibuat — nonaktif)", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = TextMuted)
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        apiToken = VpsPrefs.generateApiToken()
+                        prefs.apiToken = apiToken
+                        Toast.makeText(context, "API Token baru dibuat & disimpan!", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text(if (apiToken.isBlank()) "Buat Token" else "Rotasi Token", fontSize = 11.sp, color = AccentCyan) }
+                if (apiToken.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            apiToken = ""
+                            prefs.apiToken = ""
+                            Toast.makeText(context, "API Token dihapus", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Hapus Token", fontSize = 11.sp, color = AccentRose) }
+                }
+            }
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = sshPass,
@@ -204,6 +320,8 @@ fun SettingsScreen(
                         prefs.webPort = webPort.toIntOrNull() ?: 8080
                         prefs.sshPort = sshPort.toIntOrNull() ?: 2222
                         prefs.adminPassword = adminPass
+                        prefs.viewerPassword = viewerPass
+                        prefs.apiToken = apiToken
                         prefs.sshRootPassword = sshPass
                         prefs.sshAuthorizedKey = sshPubKey
                         prefs.thermalLimitC = thermalLimit.toFloatOrNull() ?: 44f
@@ -223,6 +341,84 @@ fun SettingsScreen(
                     Text("Simpan", fontWeight = FontWeight.Bold)
                 }
             }
+        }
+
+        // Battery Guard (auto-pause/stop on low battery or overheat)
+        VpsCard(borderColor = if (state.batteryGuardActive) AccentRose else BorderSlate) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Battery Guard", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+                com.pocketvps.app.ui.components.StatusPill(
+                    label = if (state.batteryGuardActive) "TERPICU" else if (bgEnabled) "SIAGA" else "OFF",
+                    color = if (state.batteryGuardActive) AccentRose else if (bgEnabled) AccentEmerald else TextMuted,
+                )
+            }
+            if (state.batteryGuardActive && state.batteryGuardReason.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(state.batteryGuardReason, fontSize = 11.sp, color = AccentRose)
+            }
+            SettingToggle("Aktifkan Battery Guard (Hysteresis)", bgEnabled) {
+                bgEnabled = it
+                prefs.batteryGuardEnabled = it
+                controller.syncPrefsToState()
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = bgMinPct,
+                    onValueChange = { bgMinPct = it.filter(Char::isDigit) },
+                    label = { Text("Baterai Min (%)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = bgMaxTemp,
+                    onValueChange = { bgMaxTemp = it.filter(Char::isDigit) },
+                    label = { Text("Suhu Kritis (°C)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text("Aksi Saat Terpicu", fontSize = 11.sp, color = TextMuted)
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf("alert" to "Alert", "pause_apps" to "Pause App", "stop_server" to "Stop Server").forEach { (id, label) ->
+                    val sel = bgAction == id
+                    if (sel) {
+                        Button(
+                            onClick = { bgAction = id },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentAmber, contentColor = Color(0xFF061B22)),
+                        ) { Text(label, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
+                    } else {
+                        OutlinedButton(
+                            onClick = { bgAction = id },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                        ) { Text(label, fontSize = 10.sp, color = TextPrimary, maxLines = 1) }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = {
+                    prefs.batteryGuardEnabled = bgEnabled
+                    prefs.batteryGuardMinPct = bgMinPct.toIntOrNull() ?: 15
+                    prefs.batteryGuardMaxTempC = bgMaxTemp.toFloatOrNull() ?: 45f
+                    prefs.batteryGuardAction = bgAction
+                    controller.syncPrefsToState()
+                    Toast.makeText(context, "Battery Guard disimpan!", Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF04222A)),
+            ) { Text("Simpan Battery Guard", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
         }
 
         VpsCard {

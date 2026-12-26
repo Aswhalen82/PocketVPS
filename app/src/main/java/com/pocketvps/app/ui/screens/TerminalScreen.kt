@@ -25,13 +25,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pocketvps.app.core.AnsiParser
 import com.pocketvps.app.core.InteractiveTerminalSession
+import com.pocketvps.app.core.TerminalThemes
 import com.pocketvps.app.model.TerminalMode
 import com.pocketvps.app.service.VpsController
 import com.pocketvps.app.ui.components.copyToClipboard
@@ -113,7 +116,14 @@ fun TerminalScreen(controller: VpsController) {
     var fontSizeSp by remember { mutableFloatStateOf(12f) }
     var keepScreenOn by remember { mutableStateOf(false) }
     var ctrlSticky by remember { mutableStateOf(false) }
+    var altSticky by remember { mutableStateOf(false) }
     var showQuickBar by remember { mutableStateOf(false) }
+    var showSearchBar by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var showThemeBar by remember { mutableStateOf(false) }
+    var themeId by remember { mutableStateOf(controller.prefs.terminalTheme) }
+    val termTheme = remember(themeId) { TerminalThemes.byId(themeId) }
+
     var inputText by remember { mutableStateOf("") }
     var historyIdx by remember { mutableIntStateOf(-1) }
 
@@ -124,30 +134,45 @@ fun TerminalScreen(controller: VpsController) {
 
     val outputScroll = rememberScrollState()
     val outputText = sessionState?.output.orEmpty()
-    val rendered = remember(outputText) {
-        AnsiParser.toAnnotatedString(outputText)
+    val activeQuery = if (showSearchBar) searchQuery else ""
+    val matchCount = remember(outputText, activeQuery) {
+        AnsiParser.countMatches(outputText, activeQuery)
+    }
+    val rendered = remember(outputText, termTheme.fg, activeQuery) {
+        AnsiParser.toAnnotatedString(outputText, defaultFg = termTheme.fg, searchQuery = activeQuery)
     }
 
     LaunchedEffect(outputText.length, activeId) {
-        outputScroll.scrollTo(outputScroll.maxValue)
+        if (!showSearchBar || searchQuery.isBlank()) {
+            outputScroll.scrollTo(outputScroll.maxValue)
+        }
     }
 
     LaunchedEffect(activeId) {
         historyIdx = -1
         ctrlSticky = false
+        altSticky = false
     }
 
     val submitInput: () -> Unit = {
         val s = activeSession
         if (s != null) {
-            if (ctrlSticky && inputText.length == 1 && inputText[0].isLetter()) {
-                s.sendCtrlKey(inputText[0])
-                ctrlSticky = false
-                inputText = ""
-            } else {
-                s.sendCommand(inputText)
-                inputText = ""
-                historyIdx = -1
+            when {
+                ctrlSticky && inputText.length == 1 && inputText[0].isLetter() -> {
+                    s.sendCtrlKey(inputText[0])
+                    ctrlSticky = false
+                    inputText = ""
+                }
+                altSticky && inputText.length == 1 -> {
+                    s.sendAltKey(inputText[0])
+                    altSticky = false
+                    inputText = ""
+                }
+                else -> {
+                    s.sendCommand(inputText)
+                    inputText = ""
+                    historyIdx = -1
+                }
             }
         }
     }
@@ -155,13 +180,13 @@ fun TerminalScreen(controller: VpsController) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF05080D)),
+            .background(termTheme.bg),
     ) {
         // Session Tabs Bar (Termux-style)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(SurfaceCard)
+                .background(termTheme.barBg)
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -178,10 +203,10 @@ fun TerminalScreen(controller: VpsController) {
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(if (selected) AccentCyan.copy(alpha = 0.18f) else SurfaceElevated)
+                            .background(if (selected) termTheme.accent.copy(alpha = 0.18f) else SurfaceElevated)
                             .border(
                                 1.dp,
-                                if (selected) AccentCyan.copy(alpha = 0.7f) else BorderSlate,
+                                if (selected) termTheme.accent.copy(alpha = 0.7f) else BorderSlate,
                                 RoundedCornerShape(8.dp),
                             )
                             .clickable { manager.selectSession(sess.id) }
@@ -199,7 +224,7 @@ fun TerminalScreen(controller: VpsController) {
                             text = sState.title,
                             fontSize = 11.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) AccentCyan else TextPrimary,
+                            color = if (selected) termTheme.accent else TextPrimary,
                             maxLines = 1,
                         )
                         Icon(
@@ -219,143 +244,249 @@ fun TerminalScreen(controller: VpsController) {
                 modifier = Modifier
                     .size(30.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(AccentCyan.copy(alpha = 0.15f))
-                    .border(1.dp, AccentCyan.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                    .background(termTheme.accent.copy(alpha = 0.15f))
+                    .border(1.dp, termTheme.accent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
                     .clickable {
                         val nextMode = sessionState?.mode ?: TerminalMode.CHROOT
                         manager.createSession(nextMode)
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = "Tab Baru", tint = AccentCyan, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Add, contentDescription = "Tab Baru", tint = termTheme.accent, modifier = Modifier.size(18.dp))
             }
         }
 
-        // Compact Toolbar: mode toggle, PTY badge, font size, actions
+        // Compact Toolbar: mode toggle, PTY badge, font size, search, theme, actions
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(BgObsidian)
+                .background(termTheme.bg)
                 .border(width = 0.5.dp, color = BorderSlate)
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                TerminalMode.entries.forEach { m ->
-                    val isSelected = sessionState?.mode == m
-                    val isProot = controller.chroot.useProotMode
-                    val modeText = if (m == TerminalMode.CHROOT) {
-                        if (isProot) "PRoot" else "Linux"
-                    } else {
-                        if (isProot) "Host" else "Root"
-                    }
-                    Text(
-                        text = modeText,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                        color = if (isSelected) Color(0xFF04222A) else TextMuted,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (isSelected) AccentCyan else SurfaceElevated)
-                            .clickable {
-                                if (!isSelected) activeSession?.start(m)
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
+            TerminalMode.entries.forEach { m ->
+                val isSelected = sessionState?.mode == m
+                val isProot = controller.chroot.useProotMode
+                val modeText = if (m == TerminalMode.CHROOT) {
+                    if (isProot) "PRoot" else "Linux"
+                } else {
+                    if (isProot) "Host" else "Root"
                 }
-                val pty = sessionState?.ptyActive == true
                 Text(
-                    text = if (pty) "PTY" else "PIPE",
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    color = if (pty) AccentEmerald else AccentAmber,
+                    text = modeText,
+                    fontSize = 11.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                    color = if (isSelected) Color(0xFF04222A) else TextMuted,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background((if (pty) AccentEmerald else AccentAmber).copy(alpha = 0.14f))
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (isSelected) termTheme.accent else SurfaceElevated)
+                        .clickable {
+                            if (!isSelected) activeSession?.start(m)
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                 )
             }
+            val pty = sessionState?.ptyActive == true
+            Text(
+                text = if (pty) "PTY" else "PIPE",
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                color = if (pty) AccentEmerald else AccentAmber,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background((if (pty) AccentEmerald else AccentAmber).copy(alpha = 0.14f))
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = "A-",
+                fontSize = 11.sp,
+                color = TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .clickable { fontSizeSp = (fontSizeSp - 1f).coerceAtLeast(9f) }
+                    .padding(horizontal = 5.dp, vertical = 4.dp),
+            )
+            Text(
+                text = "${fontSizeSp.toInt()}",
+                fontSize = 10.sp,
+                color = TextMuted,
+                fontFamily = FontFamily.Monospace,
+            )
+            Text(
+                text = "A+",
+                fontSize = 11.sp,
+                color = TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .clickable { fontSizeSp = (fontSizeSp + 1f).coerceAtMost(20f) }
+                    .padding(horizontal = 5.dp, vertical = 4.dp),
+            )
+            IconButton(
+                onClick = { showSearchBar = !showSearchBar },
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.Search,
+                    contentDescription = "Cari teks",
+                    tint = if (showSearchBar) termTheme.accent else TextMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            IconButton(
+                onClick = { showThemeBar = !showThemeBar },
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.Palette,
+                    contentDescription = "Tema terminal",
+                    tint = if (showThemeBar) termTheme.accent else TextMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            IconButton(
+                onClick = { showQuickBar = !showQuickBar },
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.Terminal,
+                    contentDescription = "Perintah cepat",
+                    tint = if (showQuickBar) termTheme.accent else TextMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            IconButton(
+                onClick = {
+                    keepScreenOn = !keepScreenOn
+                    Toast.makeText(
+                        context,
+                        if (keepScreenOn) "Layar tetap menyala aktif" else "Layar tetap menyala mati",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.LightMode,
+                    contentDescription = "Layar tetap menyala",
+                    tint = if (keepScreenOn) AccentAmber else TextMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            IconButton(
+                onClick = {
+                    copyToClipboard(context, "Output Terminal", AnsiParser.stripAnsi(outputText))
+                },
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = "Salin", tint = TextMuted, modifier = Modifier.size(15.dp))
+            }
+            IconButton(
+                onClick = { activeSession?.clear() },
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(Icons.Rounded.DeleteSweep, contentDescription = "Bersihkan", tint = TextMuted, modifier = Modifier.size(16.dp))
+            }
+            IconButton(
+                onClick = { activeSession?.start(sessionState?.mode ?: TerminalMode.CHROOT) },
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "Restart sesi", tint = termTheme.accent, modifier = Modifier.size(16.dp))
+            }
+        }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "A-",
-                    fontSize = 11.sp,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
+        // Optional in-terminal search bar
+        if (showSearchBar) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(termTheme.barBg)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .clickable { fontSizeSp = (fontSizeSp - 1f).coerceAtLeast(9f) }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                )
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(termTheme.bg)
+                        .border(1.dp, BorderSlate, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    if (searchQuery.isEmpty()) {
+                        Text("Cari di output terminal...", color = TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = termTheme.fg, fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+                        cursorBrush = SolidColor(termTheme.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 Text(
-                    text = "${fontSizeSp.toInt()}",
-                    fontSize = 10.sp,
-                    color = TextMuted,
+                    text = if (searchQuery.isBlank()) "0" else "$matchCount cocok",
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
-                )
-                Text(
-                    text = "A+",
-                    fontSize = 11.sp,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .clickable { fontSizeSp = (fontSizeSp + 1f).coerceAtMost(20f) }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    color = if (matchCount > 0) AccentAmber else TextMuted,
                 )
                 IconButton(
-                    onClick = { showQuickBar = !showQuickBar },
-                    modifier = Modifier.size(30.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.Terminal,
-                        contentDescription = "Perintah cepat",
-                        tint = if (showQuickBar) AccentCyan else TextMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                IconButton(
                     onClick = {
-                        keepScreenOn = !keepScreenOn
-                        Toast.makeText(
-                            context,
-                            if (keepScreenOn) "Layar tetap menyala aktif" else "Layar tetap menyala mati",
-                            Toast.LENGTH_SHORT,
-                        ).show()
+                        searchQuery = ""
+                        showSearchBar = false
                     },
-                    modifier = Modifier.size(30.dp),
+                    modifier = Modifier.size(26.dp),
                 ) {
-                    Icon(
-                        Icons.Rounded.LightMode,
-                        contentDescription = "Layar tetap menyala",
-                        tint = if (keepScreenOn) AccentAmber else TextMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Icon(Icons.Rounded.Close, contentDescription = "Tutup cari", tint = TextMuted, modifier = Modifier.size(15.dp))
                 }
-                IconButton(
-                    onClick = {
-                        copyToClipboard(context, "Output Terminal", AnsiParser.stripAnsi(outputText))
-                    },
-                    modifier = Modifier.size(30.dp),
-                ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Salin", tint = TextMuted, modifier = Modifier.size(15.dp))
-                }
-                IconButton(
-                    onClick = { activeSession?.clear() },
-                    modifier = Modifier.size(30.dp),
-                ) {
-                    Icon(Icons.Rounded.DeleteSweep, contentDescription = "Bersihkan", tint = TextMuted, modifier = Modifier.size(16.dp))
-                }
-                IconButton(
-                    onClick = { activeSession?.start(sessionState?.mode ?: TerminalMode.CHROOT) },
-                    modifier = Modifier.size(30.dp),
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Restart sesi", tint = AccentCyan, modifier = Modifier.size(16.dp))
+            }
+        }
+
+        // Optional theme selector strip
+        if (showThemeBar) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(termTheme.barBg)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                TerminalThemes.ALL.forEach { preset ->
+                    val selected = preset.id == themeId
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(if (selected) preset.accent.copy(alpha = 0.22f) else SurfaceElevated)
+                            .border(1.dp, if (selected) preset.accent else BorderSlate, RoundedCornerShape(99.dp))
+                            .clickable {
+                                themeId = preset.id
+                                controller.prefs.terminalTheme = preset.id
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(preset.accent),
+                        )
+                        Text(
+                            text = preset.label,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (selected) preset.accent else TextPrimary,
+                        )
+                    }
                 }
             }
         }
@@ -365,7 +496,7 @@ fun TerminalScreen(controller: VpsController) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(SurfaceCard)
+                    .background(termTheme.barBg)
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -375,7 +506,7 @@ fun TerminalScreen(controller: VpsController) {
                         text = cmd,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
-                        color = AccentCyan,
+                        color = termTheme.accent,
                         modifier = Modifier
                             .clip(RoundedCornerShape(99.dp))
                             .background(SurfaceElevated)
@@ -394,7 +525,7 @@ fun TerminalScreen(controller: VpsController) {
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(Color(0xFF05080D))
+                .background(termTheme.bg)
                 .padding(horizontal = 10.dp, vertical = 8.dp),
         ) {
             SelectionContainer {
@@ -403,7 +534,7 @@ fun TerminalScreen(controller: VpsController) {
                     fontFamily = FontFamily.Monospace,
                     fontSize = fontSizeSp.sp,
                     lineHeight = (fontSizeSp * 1.38f).sp,
-                    color = TextPrimary,
+                    color = termTheme.fg,
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(outputScroll),
@@ -415,14 +546,21 @@ fun TerminalScreen(controller: VpsController) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(SurfaceCard)
+                .background(termTheme.barBg)
                 .border(width = 0.5.dp, color = BorderSlate)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 6.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             ExtraKey("ESC") { activeSession?.sendRaw("\u001B") }
-            ExtraKey("CTRL", active = ctrlSticky) { ctrlSticky = !ctrlSticky }
+            ExtraKey("CTRL", active = ctrlSticky) {
+                ctrlSticky = !ctrlSticky
+                if (ctrlSticky) altSticky = false
+            }
+            ExtraKey("ALT", active = altSticky) {
+                altSticky = !altSticky
+                if (altSticky) ctrlSticky = false
+            }
             ExtraKey("TAB") { activeSession?.sendRaw("\t") }
             ExtraKey("↑") {
                 val hist = sessionState?.history.orEmpty()
@@ -472,7 +610,7 @@ fun TerminalScreen(controller: VpsController) {
         ) {
             Text(
                 text = if (sessionState?.mode == TerminalMode.ANDROID_ROOT) "#" else "$",
-                color = if (ctrlSticky) AccentAmber else AccentEmerald,
+                color = if (ctrlSticky || altSticky) AccentAmber else termTheme.prompt,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.sp,
@@ -485,14 +623,18 @@ fun TerminalScreen(controller: VpsController) {
                     .background(SurfaceCard)
                     .border(
                         1.dp,
-                        if (ctrlSticky) AccentCyan else BorderSlate,
+                        if (ctrlSticky || altSticky) termTheme.accent else BorderSlate,
                         RoundedCornerShape(10.dp),
                     )
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 if (inputText.isEmpty()) {
                     Text(
-                        text = if (ctrlSticky) "CTRL aktif — ketik 1 huruf (mis. c, d, z) lalu Enter" else "Ketik perintah shell...",
+                        text = when {
+                            ctrlSticky -> "CTRL aktif — ketik 1 huruf (mis. c, d, z)"
+                            altSticky -> "ALT aktif — ketik 1 karakter (mis. b, f, d)"
+                            else -> "Ketik perintah shell..."
+                        },
                         color = TextMuted,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp,
@@ -503,21 +645,27 @@ fun TerminalScreen(controller: VpsController) {
                 BasicTextField(
                     value = inputText,
                     onValueChange = { newVal ->
-                        if (ctrlSticky && newVal.length == 1 && newVal[0].isLetter()) {
-                            activeSession?.sendCtrlKey(newVal[0])
-                            ctrlSticky = false
-                            inputText = ""
-                        } else {
-                            inputText = newVal
+                        when {
+                            ctrlSticky && newVal.length == 1 && newVal[0].isLetter() -> {
+                                activeSession?.sendCtrlKey(newVal[0])
+                                ctrlSticky = false
+                                inputText = ""
+                            }
+                            altSticky && newVal.length == 1 -> {
+                                activeSession?.sendAltKey(newVal[0])
+                                altSticky = false
+                                inputText = ""
+                            }
+                            else -> inputText = newVal
                         }
                     },
                     singleLine = true,
                     textStyle = TextStyle(
-                        color = TextPrimary,
+                        color = termTheme.fg,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 13.sp,
                     ),
-                    cursorBrush = SolidColor(AccentCyan),
+                    cursorBrush = SolidColor(termTheme.accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { submitInput() }),
                     modifier = Modifier.fillMaxWidth(),
@@ -528,12 +676,12 @@ fun TerminalScreen(controller: VpsController) {
                 modifier = Modifier
                     .size(40.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(AccentCyan)
+                    .background(termTheme.accent)
                     .clickable { submitInput() },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Send,
+                    imageVector = Icons.AutoMirrored.Rounded.Send,
                     contentDescription = "Kirim perintah",
                     tint = Color(0xFF04222A),
                     modifier = Modifier.size(19.dp),

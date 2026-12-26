@@ -152,6 +152,26 @@ fun DeployScreen(
                             )
                         }
                     }
+                    val estRam = when (selectedType) {
+                        AppType.STATIC -> 32
+                        AppType.PYTHON -> 96
+                        AppType.PHP -> 128
+                        AppType.NODE -> 160
+                    }
+                    val ramFit = com.pocketvps.app.core.ChrootManager.evaluateRamFit(estRam, state.metrics.ramAvailMb)
+                    Text(
+                        when (ramFit) {
+                            com.pocketvps.app.model.RamFit.LOW -> "⚠ Estimasi RAM ~$estRam MB (sisa RAM HP: ${state.metrics.ramAvailMb} MB — berisiko OOM!)"
+                            com.pocketvps.app.model.RamFit.TIGHT -> "Estimasi RAM ~$estRam MB (sisa RAM HP: ${state.metrics.ramAvailMb} MB — cukup ketat)"
+                            com.pocketvps.app.model.RamFit.OK -> "Estimasi RAM: ~$estRam MB • Sisa RAM HP: ${state.metrics.ramAvailMb} MB"
+                        },
+                        fontSize = 11.sp,
+                        color = when (ramFit) {
+                            com.pocketvps.app.model.RamFit.LOW -> AccentRose
+                            com.pocketvps.app.model.RamFit.TIGHT -> AccentAmber
+                            com.pocketvps.app.model.RamFit.OK -> TextMuted
+                        },
+                    )
 
                     if (sourceTab == "git") {
                         Spacer(Modifier.height(8.dp))

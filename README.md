@@ -5,7 +5,7 @@
   <p><strong>Ubah HP Android (Root maupun Non-Root) menjadi Server Linux VPS Penuh 24/7</strong></p>
 
   <p>
-    <img alt="Version" src="https://img.shields.io/badge/version-v1.4.0-22D3EE?style=for-the-badge" />
+    <img alt="Version" src="https://img.shields.io/badge/version-v1.5.0-22D3EE?style=for-the-badge" />
     <img alt="Platform" src="https://img.shields.io/badge/Android-8.0%2B%20(Root%20%2F%20Non--Root)-10B981?style=for-the-badge&logo=android&logoColor=white" />
     <img alt="Tech" src="https://img.shields.io/badge/Kotlin%20%7C%20Compose-Material%203-38BDF8?style=for-the-badge&logo=kotlin&logoColor=white" />
     <img alt="Build" src="https://img.shields.io/badge/Release-R8%20Signed%20APK-F59E0B?style=for-the-badge" />
@@ -207,7 +207,7 @@ flowchart LR
 │           ├── screens/              # Dashboard, Linux, FileManager, Terminal,
 │           │                         # Deploy, Tunnel, Toolbox, Settings
 │           └── theme/                # Material 3 Dark theme (Obsidian + Cyan/Emerald)
-└── app/src/test/                     # 31 unit test (ANSI, Cron, Ports, Distro, Security, PRoot, v1.4)
+└── app/src/test/                     # 37 unit test (ANSI, Cron, Ports, Distro, Security, PRoot, v1.4, v1.5)
 ```
 
 ---
@@ -233,16 +233,17 @@ Atur properti signing lokal di `~/.gradle/gradle.properties` (di luar repo, liha
 chmod +x gradlew scripts/*.sh
 
 # Build & publikasi rilis lokal
-bash scripts/release.sh 1.4.0 "Catatan rilis"
+bash scripts/release.sh 1.5.0 "Catatan rilis"
 
 # Verifikasi APK yang sudah diunduh/dibangun
-bash scripts/verify_apk.sh path/ke/PocketVPS-v1.4.0-release.apk
+bash scripts/verify_apk.sh path/ke/PocketVPS-v1.5.0-release.apk
 ```
 
 ---
 
 ## Changelog
 
+- **`v1.5.0` (`versionCode 8`)** — **Estimasi RAM** per distro/stack/tipe app dengan peringatan RAM bebas (`OK`/`TIGHT`/`LOW`), **In-App Self-Updater** (cek rilis GitHub `Aswhalen82/PocketVPS`, verifikasi SHA-256, pasang via `FileProvider`), **API Token Bearer & Akun Viewer (Read-Only)** di Web Admin Panel, **Pull Image Docker / OCI Tanpa Daemon** (Docker Hub & GHCR ke container baru), **Battery Guard** (hysteresis baterai rendah/suhu kritis: Alert / Pause App / Stop Server), serta **Terminal Search, 4 Tema Warna (`Obsidian`/`Dracula`/`Matrix`/`Solarized`) & Sticky `ALT`**.
 - **`v1.4.0` (`versionCode 7`)** — **Multi-Container / Multi-Distro** (isolasi rootfs & `l2sDir` per container di Root & PRoot, tambah/ganti/rename/reset/hapus), **Process Supervisor** (auto-restart exponential backoff 5s→60s & urutan start per app), **Shizuku 1-Tap Fix Phantom Process Killer (Android 12+)** + fallback perintah ADB, **Auto-Backup Terjadwal** (harian/mingguan, retensi otomatis & Share Sheet `FileProvider`), **Quick Settings Tile & App Shortcuts** (`Server ON/OFF`, `Buka Shell`, `File Manager`), serta **Secret Masking & Mode Log Hanya di RAM** (batch flush disk + rotasi 1 MB).
 - **`v1.3.0` (`versionCode 6`)** — Mode **Dual Runtime (`Auto` / `Root Chroot` / `Non-Root PRoot`)**: bundle binary `libproot.so` & `libproot-loader.so` (`arm64-v8a`, `x86_64`, 16 KB aligned), ekstraktor `.tar.gz`/`.tar.xz` pure-Java (`commons-compress` + `xz`), synthetic `/proc` untuk SELinux non-root, opsi `PROOT_NO_SECCOMP`, File Manager & Terminal & Toolbox adaptif tanpa root, clamping port SSH `>= 1024`, dan `THIRD_PARTY_NOTICES.md`.
 - **`v1.2.0` (`versionCode 5`)** — Terminal interaktif gaya Termux (multi-tab, PTY, ANSI SGR, extra keys bar), File Manager lengkap & SFTP/SSH Key Hub (`ed25519`, `authorized_keys`, toggle `PasswordAuthentication`), VPS Toolbox (Cron, Ports, Processes, Backup/Restore, Timezone, `services.sh`, Cache Cleaner, Netdiag), navigasi 5 tab, dan parity Web Admin Panel.

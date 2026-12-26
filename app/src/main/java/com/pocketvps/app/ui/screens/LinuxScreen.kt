@@ -278,11 +278,12 @@ fun LinuxScreen(
             }
         }
 
-        // One-tap package stacks with REAL installed state detection!
+        // One-tap package stacks with REAL installed state detection & RAM estimates
         Text("Tools & Stack Server (${r.pkgManager.uppercase()})", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = TextPrimary)
         ChrootManager.PACKAGE_STACKS.forEach { stack ->
             val installedVer = r.installedStacks[stack.id]
             val isInstalled = installedVer != null
+            val ramFit = ChrootManager.evaluateRamFit(stack.ramEstimateMb, state.metrics.ramAvailMb)
             val pkgs = when (r.pkgManager) {
                 "apt" -> stack.aptPackages
                 "pacman" -> stack.pacmanPackages
@@ -295,14 +296,34 @@ fun LinuxScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(stack.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
                             if (isInstalled) {
                                 StatusPill(label = "TERPASANG", color = AccentEmerald)
+                            } else {
+                                StatusPill(
+                                    label = "~${stack.ramEstimateMb}MB",
+                                    color = when (ramFit) {
+                                        com.pocketvps.app.model.RamFit.LOW -> AccentRose
+                                        com.pocketvps.app.model.RamFit.TIGHT -> AccentAmber
+                                        com.pocketvps.app.model.RamFit.OK -> AccentCyan
+                                    },
+                                )
                             }
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(stack.description, color = TextMuted, fontSize = 12.sp)
+                        if (!isInstalled && ramFit != com.pocketvps.app.model.RamFit.OK) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                if (ramFit == com.pocketvps.app.model.RamFit.LOW)
+                                    "⚠ Sisa RAM HP ${state.metrics.ramAvailMb} MB < kebutuhan ~${stack.ramEstimateMb} MB"
+                                else
+                                    "RAM tersisa ${state.metrics.ramAvailMb} MB cukup ketat untuk ~${stack.ramEstimateMb} MB",
+                                fontSize = 10.sp,
+                                color = if (ramFit == com.pocketvps.app.model.RamFit.LOW) AccentRose else AccentAmber,
+                            )
+                        }
                         Spacer(Modifier.height(4.dp))
                         Text(
                             if (isInstalled) "Versi: $installedVer • ${pkgs.joinToString(" · ")}"
@@ -340,6 +361,46 @@ fun LinuxScreen(
             }
         }
 
+        // Daemonless Docker / OCI Image Puller
+        var ociImageRef by remember { mutableStateOf("alpine:3.20") }
+        VpsCard(borderColor = AccentCyan.copy(alpha = 0.4f)) {
+            Text("Pull Image Docker / OCI (Tanpa Daemon)", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+            Spacer(Modifier.height(3.dp))
+            Text(
+                "Tarik layer image publik dari Docker Hub atau GHCR langsung ke container baru tanpa butuh Docker daemon.",
+                color = TextMuted,
+                fontSize = 11.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("alpine:3.20", "nginx:alpine", "node:20-alpine", "python:3.12-alpine").forEach { preset ->
+                    androidx.compose.material3.FilterChip(
+                        selected = ociImageRef == preset,
+                        onClick = { ociImageRef = preset },
+                        label = { Text(preset.substringBefore(':'), fontSize = 10.sp) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = ociImageRef,
+                onValueChange = { ociImageRef = it },
+                label = { Text("Referensi Image (mis. nginx:alpine / ghcr.io/org/app:tag)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { controller.pullOciImage(ociImageRef, createNewContainer = true) },
+                enabled = ociImageRef.isNotBlank() && !state.busy,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF04222A)),
+            ) {
+                Text("Pull ke Container Baru", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
+        }
+
         // Multi-Distro Download Catalog
         Text("Katalog Download Linux", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = TextPrimary)
         Text(
@@ -348,6 +409,7 @@ fun LinuxScreen(
             fontSize = 11.sp,
         )
         ChrootManager.DISTRO_PRESETS.forEach { preset ->
+            val ramFit = ChrootManager.evaluateRamFit(preset.ramEstimateMb, state.metrics.ramAvailMb)
             VpsCard(borderColor = if (preset.recommended) AccentCyan.copy(alpha = 0.55f) else BorderSlate) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -355,7 +417,7 @@ fun LinuxScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(preset.name, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
                             StatusPill(
                                 label = preset.badge,
@@ -366,8 +428,12 @@ fun LinuxScreen(
                         Text(preset.description, color = TextMuted, fontSize = 12.sp)
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            "${preset.approxSize} • ${preset.pkgManager}",
-                            color = AccentCyan,
+                            "${preset.approxSize} • ${preset.pkgManager} • ~${preset.ramEstimateMb} MB RAM",
+                            color = when (ramFit) {
+                                com.pocketvps.app.model.RamFit.LOW -> AccentRose
+                                com.pocketvps.app.model.RamFit.TIGHT -> AccentAmber
+                                com.pocketvps.app.model.RamFit.OK -> AccentCyan
+                            },
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                         )
