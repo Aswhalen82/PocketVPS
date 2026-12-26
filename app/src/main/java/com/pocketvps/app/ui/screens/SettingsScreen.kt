@@ -263,6 +263,64 @@ fun SettingsScreen(
             }
         }
 
+        // Android 12+ Phantom Process Killer Fix (Shizuku + ADB fallback)
+        VpsCard(borderColor = if (state.shizukuStatus.permissionGranted) AccentEmerald.copy(alpha = 0.5f) else BorderSlate) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Fix Phantom Process Killer", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary, modifier = Modifier.weight(1f))
+                com.pocketvps.app.ui.components.StatusPill(
+                    label = when {
+                        state.shizukuStatus.permissionGranted -> "SHIZUKU OK"
+                        state.shizukuStatus.running -> "PERLU IZIN"
+                        state.shizukuStatus.installed -> "MATI"
+                        else -> "NO SHIZUKU"
+                    },
+                    color = when {
+                        state.shizukuStatus.permissionGranted -> AccentEmerald
+                        state.shizukuStatus.running -> AccentAmber
+                        else -> TextMuted
+                    },
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Android 12+ dapat membunuh proses background berat (Node/Bot/PRoot). Gunakan Shizuku 1-Tap Fix atau salin perintah ADB Wireless Debugging.",
+                fontSize = 12.sp,
+                color = TextMuted,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(state.shizukuStatus.message, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = AccentCyan)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { controller.refreshShizukuStatus() },
+                    modifier = Modifier.weight(1f),
+                ) { Text("Cek Status", fontSize = 11.sp, color = TextPrimary) }
+                if (state.shizukuStatus.running && !state.shizukuStatus.permissionGranted) {
+                    Button(
+                        onClick = {
+                            com.pocketvps.app.core.ShizukuHelper.requestPermission()
+                            Toast.makeText(context, "Berikan izin Shizuku lalu tekan Cek Status.", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentAmber, contentColor = Color(0xFF061B22)),
+                    ) { Text("Izinkan", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                } else {
+                    Button(
+                        onClick = { controller.applyShizukuPhantomFix() },
+                        enabled = state.shizukuStatus.permissionGranted && !state.busy,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = Color(0xFF04241A)),
+                    ) { Text("1-Tap Fix", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            CopyableRow("Perintah ADB Fallback (PC / Wireless Debugging)", com.pocketvps.app.core.ShizukuHelper.ADB_COMMAND_TEXT)
+        }
+
         VpsCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -279,6 +337,14 @@ fun SettingsScreen(
                     }
                 }
             }
+            SettingToggle("Log Hanya di RAM (Hemat Flash)", state.logsInMemoryOnly) {
+                controller.setLogsInMemoryOnly(it)
+            }
+            Text(
+                "Password, token, Bearer, JWT, dan private key disamarkan otomatis sebelum masuk log.",
+                fontSize = 11.sp,
+                color = TextMuted,
+            )
             Spacer(Modifier.height(8.dp))
             Column(
                 modifier = Modifier

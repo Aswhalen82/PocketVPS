@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="shared_backups" path="shared_backups/" />
+    <files-path name="internal_backups" path="backups/" />
+    <external-files-path name="external_backups" path="backups/" />
+    <external-path name="sdcard_backups" path="PocketVPS-Backup/" />
+</paths>

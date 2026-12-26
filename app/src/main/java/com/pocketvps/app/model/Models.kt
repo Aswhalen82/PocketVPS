@@ -137,7 +137,29 @@ data class DeployedApp(
     val running: Boolean = false,
     val pid: Int? = null,
     val managedByPm2: Boolean = false,
+    val autoRestart: Boolean = false,
+    val startOrder: Int = 10,
+    val manuallyStopped: Boolean = false,
+    val restartCount: Int = 0,
+    val lastRestartAtMs: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
+)
+
+data class ContainerInfo(
+    val id: String,
+    val name: String,
+    val runtime: String = "root", // "root" | "proot"
+    val distro: String = "Belum terpasang",
+    val path: String = "",
+    val sizeMb: Long = 0L,
+    val active: Boolean = false,
+)
+
+data class ShizukuStatus(
+    val installed: Boolean = false,
+    val running: Boolean = false,
+    val permissionGranted: Boolean = false,
+    val message: String = "Belum diperiksa",
 )
 
 enum class RuntimeMode(val id: String, val label: String, val shortLabel: String) {
@@ -160,6 +182,9 @@ data class VpsState(
     val activeRuntime: String = "root", // "root" | "proot"
     val prootAvailable: Boolean = false,
     val prootDetails: String = "",
+    val activeContainerId: String = "default",
+    val activeContainerName: String = "Default",
+    val containers: List<ContainerInfo> = emptyList(),
     val bindAllInterfaces: Boolean = true,
     val autoStartBoot: Boolean = true,
     val autoMountOnStart: Boolean = true,
@@ -168,6 +193,11 @@ data class VpsState(
     val wakeLockEnabled: Boolean = true,
     val wifiLockEnabled: Boolean = true,
     val thermalLimitC: Float = 44f,
+    val logsInMemoryOnly: Boolean = false,
+    val backupSchedule: String = "off",
+    val backupRetention: Int = 3,
+    val lastBackupAtMs: Long = 0L,
+    val shizukuStatus: ShizukuStatus = ShizukuStatus(),
     val busy: Boolean = false,
     val busyMessage: String = "",
     val downloadProgress: Float = 0f,

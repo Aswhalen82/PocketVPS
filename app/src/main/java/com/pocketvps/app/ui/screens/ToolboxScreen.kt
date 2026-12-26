@@ -103,6 +103,8 @@ fun ToolboxScreen(
     var processes by remember { mutableStateOf<List<ProcessInfo>>(emptyList()) }
     var currentTz by remember { mutableStateOf("Asia/Jakarta") }
     var startupScript by remember { mutableStateOf("") }
+    var backups by remember { mutableStateOf<List<java.io.File>>(emptyList()) }
+    val backupSdf = remember { java.text.SimpleDateFormat("dd MMM yyyy HH:mm", java.util.Locale.US) }
 
     val restorePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -123,10 +125,11 @@ fun ToolboxScreen(
                 startupScript = controller.toolbox.readStartupScript()
             }
             ports = controller.toolbox.listListeningPorts()
+            backups = controller.toolbox.listBackups()
         }
     }
 
-    LaunchedEffect(state.rootfs.installed, state.rootfs.mounted) {
+    LaunchedEffect(state.rootfs.installed, state.rootfs.mounted, state.lastBackupAtMs) {
         refreshAllToolbox()
     }
 
@@ -153,12 +156,12 @@ fun ToolboxScreen(
 
         InstallConsoleCard(console = state.installConsole, controller = controller)
 
-        // Quick Maintenance: Backup / Restore / Cache / Network Diag
+        // Quick Maintenance: Backup / Restore / Schedule / Share Sheet / Cache / Network Diag
         VpsCard {
-            Text("Perawatan & Backup", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+            Text("Perawatan & Auto-Backup", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
             Spacer(Modifier.height(4.dp))
             Text(
-                "Backup menyimpan /var/www/apps, /var/www/html, /etc/pocketvps, /root/.ssh & /etc/nginx ke /sdcard/PocketVPS-Backup.",
+                "Backup menyimpan /var/www/apps, /var/www/html, /etc/pocketvps, /root/.ssh & /etc/nginx ke ${controller.toolbox.getPreferredBackupDir().absolutePath}.",
                 fontSize = 12.sp,
                 color = TextMuted,
             )
@@ -191,6 +194,95 @@ fun ToolboxScreen(
                     Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(5.dp))
                     Text("Diagnostik WAN/DNS", fontSize = 12.sp)
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Text("Jadwal Auto-Backup", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+            Spacer(Modifier.height(4.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("off" to "Nonaktif", "daily" to "Harian", "weekly" to "Mingguan").forEach { (id, label) ->
+                    FilterChip(
+                        selected = state.backupSchedule == id,
+                        onClick = { controller.setBackupSchedule(id) },
+                        label = { Text(label, fontSize = 11.sp) },
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (state.lastBackupAtMs > 0L) "Terakhir: ${backupSdf.format(java.util.Date(state.lastBackupAtMs))}" else "Belum ada auto-backup",
+                    fontSize = 11.sp,
+                    color = TextMuted,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Simpan maks:", fontSize = 11.sp, color = TextMuted)
+                    TextButtonFallback("-", AccentCyan) {
+                        controller.setBackupRetention(state.backupRetention - 1)
+                    }
+                    Text("${state.backupRetention}", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = TextPrimary)
+                    TextButtonFallback("+", AccentCyan) {
+                        controller.setBackupRetention(state.backupRetention + 1)
+                    }
+                }
+            }
+
+            if (backups.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text("Backup Tersimpan (${backups.size})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                Spacer(Modifier.height(4.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    backups.take(6).forEach { file ->
+                        val sizeKb = (file.length() / 1024L).coerceAtLeast(1L)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(SurfaceElevated)
+                                .border(1.dp, BorderSlate, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(file.name, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${sizeKb} KB • ${backupSdf.format(java.util.Date(file.lastModified()))}", fontSize = 10.sp, color = TextMuted)
+                            }
+                            TextButtonFallback("BAGIKAN", AccentCyan) {
+                                scope.launch {
+                                    val staged = controller.toolbox.stageBackupForShare(file)
+                                    if (staged == null) {
+                                        Toast.makeText(context, "Gagal menyiapkan file backup untuk dibagikan", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        runCatching {
+                                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                                context,
+                                                "${context.packageName}.fileprovider",
+                                                staged,
+                                            )
+                                            val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                                type = "application/gzip"
+                                                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(android.content.Intent.createChooser(shareIntent, "Bagikan Backup PocketVPS"))
+                                        }.onFailure {
+                                            Toast.makeText(context, "Error share: ${it.message}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            }
+                            TextButtonFallback("HAPUS", AccentRose) {
+                                scope.launch {
+                                    controller.toolbox.deleteBackup(file)
+                                    refreshAllToolbox()
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

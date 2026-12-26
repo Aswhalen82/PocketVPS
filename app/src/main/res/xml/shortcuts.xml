@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="toggle_server"
+        android:enabled="true"
+        android:icon="@drawable/ic_stat_server"
+        android:shortcutShortLabel="@string/shortcut_toggle_short"
+        android:shortcutLongLabel="@string/shortcut_toggle_long">
+        <intent
+            android:action="com.pocketvps.app.SHORTCUT_TOGGLE_SERVER"
+            android:targetPackage="com.pocketvps.app"
+            android:targetClass="com.pocketvps.app.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="open_shell"
+        android:enabled="true"
+        android:icon="@drawable/ic_stat_server"
+        android:shortcutShortLabel="@string/shortcut_shell_short"
+        android:shortcutLongLabel="@string/shortcut_shell_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.pocketvps.app"
+            android:targetClass="com.pocketvps.app.MainActivity">
+            <extra android:name="open_tab" android:value="terminal" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="open_files"
+        android:enabled="true"
+        android:icon="@drawable/ic_stat_server"
+        android:shortcutShortLabel="@string/shortcut_files_short"
+        android:shortcutLongLabel="@string/shortcut_files_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.pocketvps.app"
+            android:targetClass="com.pocketvps.app.MainActivity">
+            <extra android:name="open_tab" android:value="files" />
+        </intent>
+    </shortcut>
+</shortcuts>

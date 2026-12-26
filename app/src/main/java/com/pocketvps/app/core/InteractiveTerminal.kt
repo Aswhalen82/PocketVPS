@@ -33,6 +33,7 @@ class InteractiveTerminalSession(
     initialMode: TerminalMode = TerminalMode.CHROOT,
     private val prootProvider: (() -> ProotRuntime?)? = null,
     private val isProotModeProvider: (() -> Boolean)? = null,
+    private val rootfsDirProvider: (() -> String)? = null,
 ) {
     private val _state = MutableStateFlow(
         TerminalSessionState(
@@ -227,7 +228,10 @@ class InteractiveTerminalSession(
     companion object {
         private const val MAX_OUTPUT_CHARS = 80_000
 
-        fun buildInteractiveShellCommand(mode: TerminalMode): List<String> {
+        fun buildInteractiveShellCommand(
+            mode: TerminalMode,
+            rootfsDir: String = ChrootManager.ROOTFS_DIR,
+        ): List<String> {
             val su = RootShell.cachedSuPathPublic()
             val useMm = RootShell.cachedMountMasterPublic()
             val script = when (mode) {
@@ -246,7 +250,7 @@ class InteractiveTerminalSession(
                             exec /bin/sh -i
                         fi
                     """.trimIndent()
-                    "ROOTFS=${RootShell.shellQuote(ChrootManager.ROOTFS_DIR)}; " +
+                    "ROOTFS=${RootShell.shellQuote(rootfsDir)}; " +
                         "if [ ! -d \"\$ROOTFS/bin\" ]; then echo 'ERROR: Rootfs belum terpasang. Buka tab Linux dulu.'; exit 1; fi; " +
                         "chroot \"\$ROOTFS\" /bin/sh -c ${RootShell.shellQuote(inner)}"
                 }
@@ -259,6 +263,7 @@ class InteractiveTerminalSession(
 class TerminalSessionManager(
     private val prootProvider: (() -> ProotRuntime?)? = null,
     private val isProotModeProvider: (() -> Boolean)? = null,
+    private val rootfsDirProvider: (() -> String)? = null,
 ) {
     private val nextId = AtomicInteger(1)
     private val _sessions = MutableStateFlow<List<InteractiveTerminalSession>>(emptyList())
@@ -277,6 +282,7 @@ class TerminalSessionManager(
             initialMode = mode,
             prootProvider = prootProvider,
             isProotModeProvider = isProotModeProvider,
+            rootfsDirProvider = rootfsDirProvider,
         )
         _sessions.value = _sessions.value + session
         _activeSessionId.value = session.id

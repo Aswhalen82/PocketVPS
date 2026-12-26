@@ -105,6 +105,30 @@ class VpsPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_PROOT_NO_SECCOMP, false)
         set(value) = prefs.edit().putBoolean(KEY_PROOT_NO_SECCOMP, value).apply()
 
+    var activeContainerId: String
+        get() = prefs.getString(KEY_ACTIVE_CONTAINER_ID, "default").orEmpty().ifBlank { "default" }
+        set(value) = prefs.edit().putString(KEY_ACTIVE_CONTAINER_ID, value.trim().ifBlank { "default" }).apply()
+
+    var containersJson: String
+        get() = prefs.getString(KEY_CONTAINERS_JSON, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_CONTAINERS_JSON, value).apply()
+
+    var backupSchedule: String
+        get() = prefs.getString(KEY_BACKUP_SCHEDULE, "off").orEmpty().ifBlank { "off" }
+        set(value) = prefs.edit().putString(KEY_BACKUP_SCHEDULE, value).apply()
+
+    var backupRetention: Int
+        get() = prefs.getInt(KEY_BACKUP_RETENTION, 3).coerceIn(1, 20)
+        set(value) = prefs.edit().putInt(KEY_BACKUP_RETENTION, value.coerceIn(1, 20)).apply()
+
+    var lastBackupAtMs: Long
+        get() = prefs.getLong(KEY_LAST_BACKUP_AT, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_BACKUP_AT, value).apply()
+
+    var logsInMemoryOnly: Boolean
+        get() = prefs.getBoolean(KEY_LOGS_MEMORY_ONLY, false)
+        set(value) = prefs.edit().putBoolean(KEY_LOGS_MEMORY_ONLY, value).apply()
+
     companion object {
         private const val PREFS_NAME = "pocketvps_prefs"
         private const val KEY_WEB_PORT = "web_port"
@@ -116,6 +140,12 @@ class VpsPrefs(context: Context) {
         private const val KEY_SSH_PASS_AUTH = "ssh_pass_auth"
         private const val KEY_RUNTIME_MODE = "runtime_mode"
         private const val KEY_PROOT_NO_SECCOMP = "proot_no_seccomp"
+        private const val KEY_ACTIVE_CONTAINER_ID = "active_container_id"
+        private const val KEY_CONTAINERS_JSON = "containers_json"
+        private const val KEY_BACKUP_SCHEDULE = "backup_schedule"
+        private const val KEY_BACKUP_RETENTION = "backup_retention"
+        private const val KEY_LAST_BACKUP_AT = "last_backup_at"
+        private const val KEY_LOGS_MEMORY_ONLY = "logs_in_memory_only"
         private const val KEY_AUTO_START_BOOT = "auto_start_boot"
         private const val KEY_AUTO_MOUNT = "auto_mount"
         private const val KEY_AUTO_START_SSH = "auto_start_ssh"

@@ -68,6 +68,12 @@ fun LinuxScreen(
     var customUrl by remember { mutableStateOf(controller.prefs.customRootfsUrl) }
     var confirmDelete by remember { mutableStateOf(false) }
     var pendingDistro by remember { mutableStateOf<DistroPreset?>(null) }
+    var showNewContainerDialog by remember { mutableStateOf(false) }
+    var newContainerName by remember { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<com.pocketvps.app.model.ContainerInfo?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var deleteContainerTarget by remember { mutableStateOf<com.pocketvps.app.model.ContainerInfo?>(null) }
+    var resetContainerTarget by remember { mutableStateOf<com.pocketvps.app.model.ContainerInfo?>(null) }
 
     val tarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -93,9 +99,9 @@ fun LinuxScreen(
         )
         Text(
             if (isProot) {
-                "Berjalan tanpa root menggunakan PRoot (port >= 1024). Pilih distro Linux (Alpine/Ubuntu/Debian/Kali/Arch) & pasang stack VPS."
+                "Berjalan tanpa root menggunakan PRoot (port >= 1024). Kelola banyak container Linux terpisah & pasang stack VPS."
             } else {
-                "Pilih distro Linux (Alpine, Ubuntu, Debian, Kali, Arch) & pasang stack VPS. Tools yang sudah terpasang otomatis ditandai dan dikunci."
+                "Pilih distro Linux (Alpine, Ubuntu, Debian, Kali, Arch), jalankan multi-container, & pasang stack VPS."
             },
             color = TextMuted,
             fontSize = 12.sp,
@@ -121,6 +127,75 @@ fun LinuxScreen(
             console = state.installConsole,
             controller = controller,
         )
+
+        // Multi-Container manager
+        VpsCard(borderColor = AccentCyan.copy(alpha = 0.45f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Multi-Container (${state.containers.size})", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+                    Text("Aktif: ${state.activeContainerName} (${state.activeContainerId})", fontSize = 11.sp, color = AccentCyan)
+                }
+                Button(
+                    onClick = {
+                        newContainerName = ""
+                        showNewContainerDialog = true
+                    },
+                    enabled = !state.busy,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF04222A)),
+                ) {
+                    Text("+ Baru", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            state.containers.forEach { c ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (c.active) AccentCyan.copy(alpha = 0.12f) else Color(0xFF0F172A))
+                        .border(1.dp, if (c.active) AccentCyan else BorderSlate, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(c.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = TextPrimary)
+                            if (c.active) StatusPill("AKTIF", AccentEmerald)
+                        }
+                        Text(
+                            "${c.id} • ${c.runtime.uppercase()} • ${c.distro} • ${c.sizeMb} MB",
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = TextMuted,
+                        )
+                    }
+                    if (!c.active) {
+                        TextButton(onClick = { controller.selectContainer(c.id) }, enabled = !state.busy) {
+                            Text("Pakai", color = AccentCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            renameTarget = c
+                            renameText = c.name
+                        },
+                        enabled = !state.busy,
+                    ) { Text("Ubah", color = TextMuted, fontSize = 11.sp) }
+                    TextButton(
+                        onClick = {
+                            if (c.id == "default") resetContainerTarget = c else deleteContainerTarget = c
+                        },
+                        enabled = !state.busy,
+                    ) { Text(if (c.id == "default") "Reset" else "Hapus", color = AccentRose, fontSize = 11.sp) }
+                }
+            }
+        }
 
         // Current rootfs status
         VpsCard {
@@ -384,6 +459,103 @@ fun LinuxScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmDelete = false }) { Text("Batal") }
+            },
+        )
+    }
+
+    if (showNewContainerDialog) {
+        AlertDialog(
+            onDismissRequest = { showNewContainerDialog = false },
+            title = { Text("Container Baru") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Buat ruang Linux terpisah di mode ${state.activeRuntime.uppercase()} (mis. bot-wa, dev-ubuntu, staging).",
+                        fontSize = 12.sp,
+                        color = TextMuted,
+                    )
+                    OutlinedTextField(
+                        value = newContainerName,
+                        onValueChange = { newContainerName = it },
+                        label = { Text("Nama Container") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showNewContainerDialog = false
+                        controller.createContainer(newContainerName)
+                    },
+                    enabled = newContainerName.isNotBlank(),
+                ) { Text("Buat", color = AccentCyan) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewContainerDialog = false }) { Text("Batal") }
+            },
+        )
+    }
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Ubah Nama Container") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("Nama Baru") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        renameTarget = null
+                        controller.renameContainer(target.id, renameText)
+                    },
+                    enabled = renameText.isNotBlank(),
+                ) { Text("Simpan", color = AccentCyan) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Batal") }
+            },
+        )
+    }
+
+    resetContainerTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { resetContainerTarget = null },
+            title = { Text("Reset Container '${target.name}'?") },
+            text = { Text("Semua file rootfs di container '${target.id}' akan dibersihkan. Anda bisa memasang ulang distro baru sesudahnya.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    resetContainerTarget = null
+                    controller.resetContainer(target.id)
+                }) { Text("Reset", color = AccentRose) }
+            },
+            dismissButton = {
+                TextButton(onClick = { resetContainerTarget = null }) { Text("Batal") }
+            },
+        )
+    }
+
+    deleteContainerTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteContainerTarget = null },
+            title = { Text("Hapus Container '${target.name}'?") },
+            text = { Text("Seluruh file & konfigurasi container '${target.id}' akan dihapus permanen.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteContainerTarget = null
+                    controller.deleteContainer(target.id)
+                }) { Text("Hapus", color = AccentRose) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteContainerTarget = null }) { Text("Batal") }
             },
         )
     }

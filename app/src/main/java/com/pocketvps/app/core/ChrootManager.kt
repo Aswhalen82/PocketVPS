@@ -28,8 +28,19 @@ class ChrootManager(
     @Volatile
     var useProotMode: Boolean = false
 
+    @Volatile
+    var activeContainerId: String = "default"
+        set(value) {
+            val clean = ProotRuntime.sanitizeContainerId(value)
+            field = clean
+            proot.activeContainerId = clean
+        }
+
+    val activeRootRootfsDir: String
+        get() = resolveRootRootfsDir(activeContainerId)
+
     val activeRootfsDir: String
-        get() = if (useProotMode) proot.rootfsDir.absolutePath else ROOTFS_DIR
+        get() = if (useProotMode) proot.rootfsDir.absolutePath else activeRootRootfsDir
 
     suspend fun execHost(
         command: String,
@@ -108,7 +119,7 @@ class ChrootManager(
         } else {
             val check = RootShell.exec(
                 command = """
-                    ROOTFS=${RootShell.shellQuote(ROOTFS_DIR)}
+                    ROOTFS=${RootShell.shellQuote(activeRootRootfsDir)}
                     if [ -d "${'$'}ROOTFS/bin" ] && ( [ -e "${'$'}ROOTFS/etc/os-release" ] || [ -e "${'$'}ROOTFS/etc/alpine-release" ] ); then
                         echo "INSTALLED=1"
                     else
@@ -502,7 +513,7 @@ class ChrootManager(
         val xzBin = if (busyboxPath.isNotBlank()) "${RootShell.shellQuote(busyboxPath)} xz" else "xz"
         val lower = archivePath.lowercase()
         val qArchive = RootShell.shellQuote(archivePath)
-        val qRootfs = RootShell.shellQuote(ROOTFS_DIR)
+        val qRootfs = RootShell.shellQuote(activeRootRootfsDir)
         val extractCmd = when {
             lower.endsWith(".tar.xz") || lower.endsWith(".txz") -> """
                 if $xzBin -dc $qArchive 2>/dev/null | $tarBin -xf - -C $qRootfs 2>&1; then
@@ -605,7 +616,7 @@ class ChrootManager(
             return
         }
         val script = """
-            ROOTFS=${RootShell.shellQuote(ROOTFS_DIR)}
+            ROOTFS=${RootShell.shellQuote(activeRootRootfsDir)}
             mkdir -p "${'$'}ROOTFS/etc" "${'$'}ROOTFS/etc/pocketvps" "${'$'}ROOTFS/etc/apk" "${'$'}ROOTFS/etc/apt/apt.conf.d"
             cat > "${'$'}ROOTFS/etc/resolv.conf" <<'EOF'
 nameserver 1.1.1.1
@@ -695,7 +706,7 @@ EOF
         val bindSdcard = prefs.bindSdcard
         val script = """
             set -e
-            ROOTFS=${RootShell.shellQuote(ROOTFS_DIR)}
+            ROOTFS=${RootShell.shellQuote(activeRootRootfsDir)}
             if [ ! -d "${'$'}ROOTFS/bin" ]; then
                 echo "ERROR: Rootfs belum terpasang di ${'$'}ROOTFS" >&2
                 exit 1
@@ -733,7 +744,7 @@ EOF
         """.trimIndent()
         val res = RootShell.execStreaming(script, timeoutSec = 30, onLine = onLine)
         if (res.isSuccess) {
-            logs.ok(TAG, "Linux chroot berhasil di-mount ($ROOTFS_DIR)")
+            logs.ok(TAG, "Linux chroot berhasil di-mount ($activeRootRootfsDir)")
         } else {
             logs.error(TAG, "Gagal mount chroot: ${res.combined}")
         }
@@ -748,7 +759,7 @@ EOF
             return@withContext res
         }
         val script = """
-            ROOTFS=${RootShell.shellQuote(ROOTFS_DIR)}
+            ROOTFS=${RootShell.shellQuote(activeRootRootfsDir)}
             for d in /proc/[0-9]*; do
                 r=$(readlink "${'$'}d/root" 2>/dev/null)
                 if [ "${'$'}r" = "${'$'}ROOTFS" ]; then
@@ -787,7 +798,7 @@ EOF
         if (useProotMode) {
             return@withContext proot.exec(command, timeoutSec = timeoutSec, onLine = onLine)
         }
-        val fullCmd = buildChrootExecCommand(command, ROOTFS_DIR)
+        val fullCmd = buildChrootExecCommand(command, activeRootRootfsDir)
         if (onLine != null) {
             RootShell.execStreaming(fullCmd, timeoutSec, onLine)
         } else {
@@ -1007,8 +1018,44 @@ EOF
             logs.warn(TAG, "Rootfs PRoot telah dihapus")
             return@withContext if (ok || !proot.rootfsDir.exists()) ShellResult(0, "DELETED", "") else ShellResult(-1, "", "Gagal menghapus rootfs PRoot")
         }
-        val res = RootShell.exec("rm -rf ${RootShell.shellQuote(ROOTFS_DIR)} && echo 'DELETED'", timeoutSec = 60)
+        val res = RootShell.exec("rm -rf ${RootShell.shellQuote(activeRootRootfsDir)} && echo 'DELETED'", timeoutSec = 60)
         if (res.isSuccess) logs.warn(TAG, "Rootfs Linux telah dihapus")
+        res
+    }
+
+    suspend fun deleteContainerStorage(containerId: String, runtime: String): ShellResult = withContext(Dispatchers.IO) {
+        val cleanId = ProotRuntime.sanitizeContainerId(containerId)
+        if (cleanId == activeContainerId) {
+            unmount()
+        }
+        if (runtime == "proot") {
+            val rDir = ProotRuntime.resolveProotRootfsDir(context.filesDir, cleanId)
+            val l2s = ProotRuntime.resolveProotL2sDir(context.filesDir, cleanId)
+            val ok = (!rDir.exists() || rDir.deleteRecursively()) && (!l2s.exists() || l2s.deleteRecursively())
+            logs.warn(TAG, "Container PRoot '$cleanId' dibersihkan")
+            return@withContext if (ok) ShellResult(0, "DELETED", "") else ShellResult(-1, "", "Gagal menghapus container PRoot $cleanId")
+        }
+        val target = resolveRootRootfsDir(cleanId)
+        val res = RootShell.exec(
+            """
+                ROOTFS=${RootShell.shellQuote(target)}
+                for d in /proc/[0-9]*; do
+                    r=$(readlink "${'$'}d/root" 2>/dev/null)
+                    if [ "${'$'}r" = "${'$'}ROOTFS" ]; then
+                        kill -TERM "${'$'}{d#/proc/}" 2>/dev/null || true
+                    fi
+                done
+                sleep 1
+                for mp in "${'$'}ROOTFS/mnt/sdcard" "${'$'}ROOTFS/dev/shm" "${'$'}ROOTFS/dev/pts" "${'$'}ROOTFS/dev" "${'$'}ROOTFS/sys" "${'$'}ROOTFS/proc" "${'$'}ROOTFS"; do
+                    if grep -q " ${'$'}mp " /proc/mounts 2>/dev/null; then
+                        umount "${'$'}mp" 2>/dev/null || umount -l "${'$'}mp" 2>/dev/null || true
+                    fi
+                done
+                rm -rf "${'$'}ROOTFS" && echo 'DELETED'
+            """.trimIndent(),
+            timeoutSec = 60,
+        )
+        if (res.isSuccess) logs.warn(TAG, "Container rootfs '$cleanId' dihapus")
         res
     }
 
@@ -1722,6 +1769,65 @@ EOF
         fun parseGenericSha256Sums(sums: String, targetFileName: String): String {
             return Regex("(?m)^([a-f0-9]{64})\\s+\\*?(?:\\./)?${Regex.escape(targetFileName)}\\s*$")
                 .find(sums)?.groupValues?.getOrNull(1).orEmpty()
+        }
+
+        fun resolveRootRootfsDir(containerId: String): String {
+            val id = ProotRuntime.sanitizeContainerId(containerId)
+            return if (id == "default") ROOTFS_DIR else "$BASE_DIR/containers/$id"
+        }
+
+        fun ensureDefaultContainer(
+            list: List<com.pocketvps.app.model.ContainerInfo>,
+            defaultRuntime: String,
+        ): List<com.pocketvps.app.model.ContainerInfo> {
+            return if (list.any { it.id == "default" }) list
+            else listOf(
+                com.pocketvps.app.model.ContainerInfo(
+                    id = "default",
+                    name = "Default",
+                    runtime = defaultRuntime,
+                ),
+            ) + list
+        }
+
+        fun parseContainersJson(
+            raw: String,
+            defaultRuntime: String = "root",
+        ): List<com.pocketvps.app.model.ContainerInfo> {
+            if (raw.isBlank()) return ensureDefaultContainer(emptyList(), defaultRuntime)
+            val parsed = runCatching {
+                val arr = org.json.JSONArray(raw)
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val id = ProotRuntime.sanitizeContainerId(o.optString("id"))
+                    val name = o.optString("name").trim().ifBlank { if (id == "default") "Default" else id }
+                    val rt = o.optString("runtime", defaultRuntime).takeIf { it == "root" || it == "proot" } ?: defaultRuntime
+                    com.pocketvps.app.model.ContainerInfo(
+                        id = id,
+                        name = name,
+                        runtime = rt,
+                        distro = o.optString("distro", "Belum terpasang"),
+                        path = o.optString("path", ""),
+                        sizeMb = o.optLong("sizeMb", 0L),
+                    )
+                }.distinctBy { it.id }
+            }.getOrDefault(emptyList())
+            return ensureDefaultContainer(parsed, defaultRuntime)
+        }
+
+        fun serializeContainersJson(list: List<com.pocketvps.app.model.ContainerInfo>): String {
+            val arr = org.json.JSONArray()
+            list.forEach { c ->
+                arr.put(org.json.JSONObject().apply {
+                    put("id", ProotRuntime.sanitizeContainerId(c.id))
+                    put("name", c.name.trim().ifBlank { c.id })
+                    put("runtime", c.runtime)
+                    put("distro", c.distro)
+                    put("path", c.path)
+                    put("sizeMb", c.sizeMb)
+                })
+            }
+            return arr.toString()
         }
     }
 }

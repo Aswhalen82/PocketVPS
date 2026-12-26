@@ -30,14 +30,19 @@ import java.util.concurrent.atomic.AtomicLong
 
 class VpsController private constructor(private val appContext: Context) {
     val prefs = VpsPrefs(appContext)
-    val logs = LogStore()
+    val logs = LogStore(
+        logFile = java.io.File(appContext.filesDir, "logs/pocketvps.log"),
+        memoryOnly = prefs.logsInMemoryOnly,
+    )
     val monitor = SystemMonitor(appContext)
     val chroot = ChrootManager(appContext, prefs, logs)
     val deployer = com.pocketvps.app.core.AppDeployManager(appContext, chroot, logs)
+    val supervisor = com.pocketvps.app.core.ProcessSupervisor(deployer, logs)
     val toolbox = com.pocketvps.app.core.VpsToolboxManager(appContext, chroot, logs)
     val terminalSessions = com.pocketvps.app.core.TerminalSessionManager(
         prootProvider = { chroot.proot },
         isProotModeProvider = { chroot.useProotMode },
+        rootfsDirProvider = { chroot.activeRootRootfsDir },
     )
     val tunnel = TunnelManager(chroot, prefs, logs)
     val httpServer = AdminHttpServer(appContext, prefs, logs, this)
@@ -56,6 +61,7 @@ class VpsController private constructor(private val appContext: Context) {
             activeRuntime = if (prefs.runtimeMode == com.pocketvps.app.model.RuntimeMode.NON_ROOT_PROOT) "proot" else "root",
             prootAvailable = chroot.proot.isAvailable(),
             prootDetails = chroot.proot.describeAvailability(),
+            activeContainerId = prefs.activeContainerId,
             bindAllInterfaces = prefs.bindAllInterfaces,
             autoStartBoot = prefs.autoStartBoot,
             autoMountOnStart = prefs.autoMountOnStart,
@@ -64,6 +70,10 @@ class VpsController private constructor(private val appContext: Context) {
             wakeLockEnabled = prefs.wakeLockEnabled,
             wifiLockEnabled = prefs.wifiLockEnabled,
             thermalLimitC = prefs.thermalLimitC,
+            logsInMemoryOnly = prefs.logsInMemoryOnly,
+            backupSchedule = prefs.backupSchedule,
+            backupRetention = prefs.backupRetention,
+            lastBackupAtMs = prefs.lastBackupAtMs,
         ),
     )
     val state: StateFlow<VpsState> = _state.asStateFlow()
@@ -72,6 +82,7 @@ class VpsController private constructor(private val appContext: Context) {
     val terminalEntries: StateFlow<List<TerminalEntry>> = _terminalEntries.asStateFlow()
 
     init {
+        chroot.activeContainerId = prefs.activeContainerId
         scope.launch {
             tunnel.state.collect { tState ->
                 _state.value = _state.value.copy(tunnel = tState)
@@ -108,6 +119,7 @@ class VpsController private constructor(private val appContext: Context) {
     }
 
     fun syncPrefsToState() {
+        logs.setMemoryOnlyMode(prefs.logsInMemoryOnly)
         _state.value = _state.value.copy(
             webPort = prefs.webPort,
             sshPort = prefs.sshPort,
@@ -120,6 +132,10 @@ class VpsController private constructor(private val appContext: Context) {
             wakeLockEnabled = prefs.wakeLockEnabled,
             wifiLockEnabled = prefs.wifiLockEnabled,
             thermalLimitC = prefs.thermalLimitC,
+            logsInMemoryOnly = prefs.logsInMemoryOnly,
+            backupSchedule = prefs.backupSchedule,
+            backupRetention = prefs.backupRetention,
+            lastBackupAtMs = prefs.lastBackupAtMs,
         )
     }
 
@@ -190,18 +206,44 @@ class VpsController private constructor(private val appContext: Context) {
             tunnel.refreshExtraAgents()
         }
         val effSshPort = com.pocketvps.app.core.ProotRuntime.effectiveSshPortForMode(prefs.sshPort, isProot)
+        val activeId = chroot.activeContainerId
+        val reg = ChrootManager.parseContainersJson(prefs.containersJson, effective).map { c ->
+            if (c.id == activeId) {
+                c.copy(
+                    runtime = effective,
+                    distro = rootfsInfo.distro,
+                    path = rootfsInfo.path,
+                    sizeMb = rootfsInfo.sizeMb,
+                    active = true,
+                )
+            } else {
+                c.copy(active = false)
+            }
+        }
+        prefs.containersJson = ChrootManager.serializeContainersJson(reg)
+        val activeName = reg.find { it.id == activeId }?.name ?: "Default"
+        val decoratedApps = supervisor.decorateApps(apps)
+        val shizukuStatus = com.pocketvps.app.core.ShizukuHelper.checkStatus(appContext)
         _state.value = _state.value.copy(
             root = rootStatus,
             runtimeMode = prefs.runtimeMode,
             activeRuntime = effective,
             prootAvailable = prootOk,
             prootDetails = prootDesc,
+            activeContainerId = activeId,
+            activeContainerName = activeName,
+            containers = reg,
             rootfs = rootfsInfo,
             metrics = metrics,
-            deployedApps = apps,
+            deployedApps = decoratedApps,
             webServerRunning = httpServer.isRunning,
             webPort = prefs.webPort,
             sshPort = effSshPort,
+            logsInMemoryOnly = prefs.logsInMemoryOnly,
+            backupSchedule = prefs.backupSchedule,
+            backupRetention = prefs.backupRetention,
+            lastBackupAtMs = prefs.lastBackupAtMs,
+            shizukuStatus = shizukuStatus,
         )
     }
 
@@ -351,7 +393,11 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Start App: ${app.name}")
             setBusy(true, "Menyalakan ${app.name}...")
-            val code = if (ensureRuntimeReady()) deployer.startApp(app) { appendConsole(it) }.exitCode else 1
+            val code = if (ensureRuntimeReady()) {
+                deployer.updateAppConfig(app.slug, manuallyStopped = false)
+                supervisor.markStarted(app.slug)
+                deployer.startApp(app) { appendConsole(it) }.exitCode
+            } else 1
             endConsole(code)
             refreshAll()
             setBusy(false, "")
@@ -362,10 +408,35 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Stop App: ${app.name}")
             setBusy(true, "Menghentikan ${app.name}...")
-            val code = if (ensureRuntimeReady()) deployer.stopApp(app) { appendConsole(it) }.exitCode else 1
+            val code = if (ensureRuntimeReady()) {
+                supervisor.markManualStop(app.slug)
+                deployer.updateAppConfig(app.slug, manuallyStopped = true)
+                deployer.stopApp(app) { appendConsole(it) }.exitCode
+            } else 1
             endConsole(code)
             refreshAll()
             setBusy(false, "")
+        }
+    }
+
+    fun setAppAutoRestart(app: com.pocketvps.app.model.DeployedApp, enabled: Boolean) {
+        scope.launch {
+            if (ensureRuntimeReady()) {
+                deployer.updateAppConfig(app.slug, autoRestart = enabled)
+                logs.info("Supervisor", "Auto-restart ${app.name}: ${if (enabled) "ON" else "OFF"}")
+                refreshAll()
+            }
+        }
+    }
+
+    fun setAppStartOrder(app: com.pocketvps.app.model.DeployedApp, order: Int) {
+        scope.launch {
+            if (ensureRuntimeReady()) {
+                val clamped = order.coerceIn(1, 99)
+                deployer.updateAppConfig(app.slug, startOrder = clamped)
+                logs.info("Supervisor", "Urutan start ${app.name}: #$clamped")
+                refreshAll()
+            }
         }
     }
 
@@ -598,15 +669,183 @@ class VpsController private constructor(private val appContext: Context) {
     fun backupVpsAsync() {
         if (_state.value.busy) return
         scope.launch {
-            beginConsole("Backup VPS ke /sdcard/PocketVPS-Backup")
+            val destLabel = toolbox.getPreferredBackupDir().absolutePath
+            beginConsole("Backup VPS ke $destLabel")
             setBusy(true, "Membuat arsip backup...")
             val code = if (ensureRuntimeReady()) {
-                toolbox.createBackupToSdcard { appendConsole(it) }.exitCode
+                val res = toolbox.createBackupToSdcard(
+                    containerId = chroot.activeContainerId,
+                    maxKeep = prefs.backupRetention,
+                    onLine = { appendConsole(it) },
+                )
+                if (res.isSuccess) {
+                    prefs.lastBackupAtMs = System.currentTimeMillis()
+                    syncPrefsToState()
+                }
+                res.exitCode
             } else {
                 appendConsole("ERROR: ${runtimeUnavailableMessage()}")
                 1
             }
             endConsole(code)
+            setBusy(false, "")
+        }
+    }
+
+    suspend fun runScheduledBackupIfDue() {
+        if (_state.value.busy) return
+        val now = System.currentTimeMillis()
+        if (!com.pocketvps.app.core.VpsToolboxManager.isBackupDue(prefs.backupSchedule, prefs.lastBackupAtMs, now)) return
+        logs.info("Backup", "Menjalankan auto-backup terjadwal (${prefs.backupSchedule})...")
+        val res = toolbox.createBackupToSdcard(
+            containerId = chroot.activeContainerId,
+            maxKeep = prefs.backupRetention,
+        )
+        if (res.isSuccess) {
+            prefs.lastBackupAtMs = now
+            syncPrefsToState()
+            logs.ok("Backup", "Auto-backup terjadwal selesai")
+        } else {
+            logs.warn("Backup", "Auto-backup gagal: ${res.combined.take(120)}")
+        }
+    }
+
+    fun setBackupSchedule(schedule: String) {
+        prefs.backupSchedule = schedule
+        syncPrefsToState()
+        logs.info("Backup", "Jadwal auto-backup: $schedule")
+    }
+
+    fun setBackupRetention(maxKeep: Int) {
+        prefs.backupRetention = maxKeep.coerceIn(1, 20)
+        syncPrefsToState()
+    }
+
+    fun setLogsInMemoryOnly(enabled: Boolean) {
+        prefs.logsInMemoryOnly = enabled
+        logs.setMemoryOnlyMode(enabled)
+        syncPrefsToState()
+        logs.info("Logs", if (enabled) "Mode log hanya di RAM aktif (hemat flash)" else "Mode log disk batch aktif")
+    }
+
+    fun createContainer(name: String) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty() || _state.value.busy) return
+        val baseId = com.pocketvps.app.core.ProotRuntime.sanitizeContainerId(cleanName)
+        val eff = _state.value.activeRuntime
+        val existing = ChrootManager.parseContainersJson(prefs.containersJson, eff)
+        var finalId = baseId
+        var idx = 2
+        while (existing.any { it.id == finalId }) {
+            finalId = "${baseId.take(20)}-$idx"
+            idx++
+        }
+        val path = if (eff == "proot") {
+            com.pocketvps.app.core.ProotRuntime.resolveProotRootfsDir(appContext.filesDir, finalId).absolutePath
+        } else {
+            ChrootManager.resolveRootRootfsDir(finalId)
+        }
+        val updated = existing + com.pocketvps.app.model.ContainerInfo(
+            id = finalId,
+            name = cleanName,
+            runtime = eff,
+            distro = "Belum terpasang",
+            path = path,
+            sizeMb = 0L,
+        )
+        prefs.containersJson = ChrootManager.serializeContainersJson(updated)
+        prefs.activeContainerId = finalId
+        chroot.activeContainerId = finalId
+        chroot.proot.isStarted = false
+        logs.ok("Container", "Container '$cleanName' ($finalId) dibuat & diaktifkan")
+        refreshAllAsync()
+    }
+
+    fun selectContainer(id: String) {
+        if (_state.value.busy) return
+        val cleanId = com.pocketvps.app.core.ProotRuntime.sanitizeContainerId(id)
+        if (cleanId == chroot.activeContainerId) return
+        prefs.activeContainerId = cleanId
+        chroot.activeContainerId = cleanId
+        chroot.proot.isStarted = false
+        logs.info("Container", "Beralih ke container '$cleanId'")
+        refreshAllAsync()
+    }
+
+    fun renameContainer(id: String, newName: String) {
+        val cleanName = newName.trim()
+        if (cleanName.isEmpty()) return
+        val cleanId = com.pocketvps.app.core.ProotRuntime.sanitizeContainerId(id)
+        val updated = ChrootManager.parseContainersJson(prefs.containersJson, _state.value.activeRuntime).map { c ->
+            if (c.id == cleanId) c.copy(name = cleanName) else c
+        }
+        prefs.containersJson = ChrootManager.serializeContainersJson(updated)
+        refreshAllAsync()
+    }
+
+    fun resetContainer(id: String) {
+        if (_state.value.busy) return
+        val cleanId = com.pocketvps.app.core.ProotRuntime.sanitizeContainerId(id)
+        scope.launch {
+            beginConsole("Reset Container: $cleanId")
+            setBusy(true, "Mereset container $cleanId...")
+            val list = ChrootManager.parseContainersJson(prefs.containersJson, _state.value.activeRuntime)
+            val rt = list.find { it.id == cleanId }?.runtime ?: _state.value.activeRuntime
+            val res = chroot.deleteContainerStorage(cleanId, rt)
+            appendConsole(res.combined.ifBlank { "OK: Container direset." })
+            endConsole(res.exitCode)
+            refreshAll()
+            setBusy(false, "")
+        }
+    }
+
+    fun deleteContainer(id: String) {
+        if (_state.value.busy) return
+        val cleanId = com.pocketvps.app.core.ProotRuntime.sanitizeContainerId(id)
+        if (cleanId == "default") {
+            resetContainer("default")
+            return
+        }
+        scope.launch {
+            beginConsole("Hapus Container: $cleanId")
+            setBusy(true, "Menghapus container $cleanId...")
+            val list = ChrootManager.parseContainersJson(prefs.containersJson, _state.value.activeRuntime)
+            val rt = list.find { it.id == cleanId }?.runtime ?: _state.value.activeRuntime
+            val res = chroot.deleteContainerStorage(cleanId, rt)
+            if (res.isSuccess) {
+                val remaining = list.filterNot { it.id == cleanId }
+                prefs.containersJson = ChrootManager.serializeContainersJson(remaining)
+                if (chroot.activeContainerId == cleanId) {
+                    prefs.activeContainerId = "default"
+                    chroot.activeContainerId = "default"
+                    chroot.proot.isStarted = false
+                }
+                appendConsole("OK: Container '$cleanId' dihapus.")
+            } else {
+                appendConsole("ERROR: ${res.combined}")
+            }
+            endConsole(res.exitCode)
+            refreshAll()
+            setBusy(false, "")
+        }
+    }
+
+    fun refreshShizukuStatus() {
+        val status = com.pocketvps.app.core.ShizukuHelper.checkStatus(appContext)
+        _state.value = _state.value.copy(shizukuStatus = status)
+    }
+
+    fun applyShizukuPhantomFix() {
+        if (_state.value.busy) return
+        scope.launch {
+            beginConsole("Fix Phantom Process Killer (Shizuku)")
+            setBusy(true, "Menerapkan fix via Shizuku...")
+            val res = com.pocketvps.app.core.ShizukuHelper.applyPhantomProcessFix { line ->
+                appendConsole(line)
+                logs.info("Shizuku", line)
+            }
+            endConsole(res.exitCode)
+            refreshShizukuStatus()
             setBusy(false, "")
         }
     }
@@ -719,7 +958,7 @@ class VpsController private constructor(private val appContext: Context) {
     }
 
     private fun appendConsole(rawLine: String) {
-        val text = rawLine.trimEnd()
+        val text = LogStore.maskSecrets(rawLine.trimEnd())
         if (text.isEmpty()) return
         val kind = classifyConsoleLine(text)
         synchronized(consoleLock) {

@@ -85,6 +85,8 @@ private enum class AppsSubTab(val label: String) {
 
 class MainActivity : ComponentActivity() {
 
+    private val latestIntent = mutableStateOf<android.content.Intent?>(null)
+
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
@@ -95,12 +97,21 @@ class MainActivity : ComponentActivity() {
         requestNotificationPermissionIfNeeded()
 
         val controller = VpsController.get(this)
+        latestIntent.value = intent
 
         setContent {
             PocketVpsTheme {
-                PocketVpsScaffold(controller)
+                PocketVpsScaffold(controller, latestIntent.value) {
+                    latestIntent.value = null
+                }
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        latestIntent.value = intent
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -117,11 +128,42 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun PocketVpsScaffold(controller: VpsController) {
+private fun PocketVpsScaffold(
+    controller: VpsController,
+    incomingIntent: android.content.Intent?,
+    onIntentHandled: () -> Unit,
+) {
     val state by controller.state.collectAsState()
     var activeTab by remember { mutableStateOf(NavTab.DASHBOARD) }
     var appsSubTab by remember { mutableStateOf(AppsSubTab.DEPLOY) }
     var showSettings by remember { mutableStateOf(false) }
+
+    LaunchedEffect(incomingIntent) {
+        val i = incomingIntent ?: return@LaunchedEffect
+        if (i.action == "com.pocketvps.app.SHORTCUT_TOGGLE_SERVER") {
+            if (controller.state.value.serviceRunning) {
+                controller.stopServerService()
+            } else {
+                controller.startServerService()
+            }
+            showSettings = false
+            activeTab = NavTab.DASHBOARD
+            onIntentHandled()
+        } else {
+            val tabExtra = i.getStringExtra("open_tab")
+            if (!tabExtra.isNullOrBlank()) {
+                showSettings = false
+                activeTab = when (tabExtra) {
+                    "terminal" -> NavTab.TERMINAL
+                    "files" -> NavTab.FILES
+                    "linux" -> NavTab.LINUX
+                    "apps" -> NavTab.APPS
+                    else -> NavTab.DASHBOARD
+                }
+                onIntentHandled()
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         while (true) {

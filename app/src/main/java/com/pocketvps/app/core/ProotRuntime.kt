@@ -27,9 +27,12 @@ class ProotRuntime(
     private val context: Context,
     private val prefs: VpsPrefs,
 ) {
-    val rootfsDir: File get() = File(context.filesDir, "proot-rootfs")
+    @Volatile
+    var activeContainerId: String = "default"
+
+    val rootfsDir: File get() = resolveProotRootfsDir(context.filesDir, activeContainerId)
     val tmpDir: File get() = File(context.cacheDir, "proot_tmp")
-    val l2sDir: File get() = File(context.filesDir, "proot-l2s")
+    val l2sDir: File get() = resolveProotL2sDir(context.filesDir, activeContainerId)
     val fakeProcDir: File get() = File(context.filesDir, "proot-fake-proc")
 
     private val nativeLibDir: File get() = File(context.applicationInfo.nativeLibraryDir)
@@ -424,6 +427,32 @@ class ProotRuntime(
 
         fun effectiveSshPortForMode(requestedPort: Int, isProot: Boolean): Int {
             return if (isProot && requestedPort < 1024) 2222 else requestedPort
+        }
+
+        fun sanitizeContainerId(raw: String): String {
+            val cleaned = raw.trim().lowercase()
+                .replace(Regex("[^a-z0-9-]+"), "-")
+                .trim('-')
+                .take(24)
+            return cleaned.ifBlank { "default" }
+        }
+
+        fun resolveProotRootfsDir(filesDir: File, containerId: String): File {
+            val id = sanitizeContainerId(containerId)
+            return if (id == "default") {
+                File(filesDir, "proot-rootfs")
+            } else {
+                File(filesDir, "proot-containers/$id")
+            }
+        }
+
+        fun resolveProotL2sDir(filesDir: File, containerId: String): File {
+            val id = sanitizeContainerId(containerId)
+            return if (id == "default") {
+                File(filesDir, "proot-l2s")
+            } else {
+                File(filesDir, "proot-containers/$id-l2s")
+            }
         }
     }
 }

@@ -585,11 +585,38 @@ EOF
             res
         }
 
+    suspend fun updateAppConfig(
+        slug: String,
+        autoRestart: Boolean? = null,
+        startOrder: Int? = null,
+        manuallyStopped: Boolean? = null,
+    ): DeployedApp? = withContext(Dispatchers.IO) {
+        val current = runCatching {
+            parseAppsJson(chroot.readFileText(APPS_JSON_PATH).getOrNull().orEmpty())
+        }.getOrDefault(emptyList())
+        val existing = current.find { it.slug == slug } ?: return@withContext null
+        val updated = existing.copy(
+            autoRestart = autoRestart ?: existing.autoRestart,
+            startOrder = (startOrder ?: existing.startOrder).coerceIn(1, 99),
+            manuallyStopped = manuallyStopped ?: existing.manuallyStopped,
+        )
+        writeAppsJson(current.filterNot { it.slug == slug } + updated)
+        updated
+    }
+
     private suspend fun saveOrUpdateApp(app: DeployedApp) {
         val current = runCatching {
             parseAppsJson(chroot.readFileText(APPS_JSON_PATH).getOrNull().orEmpty())
         }.getOrDefault(emptyList())
-        val updated = current.filterNot { it.slug == app.slug } + app
+        val existing = current.find { it.slug == app.slug }
+        val merged = if (existing != null) {
+            app.copy(
+                autoRestart = app.autoRestart || existing.autoRestart,
+                startOrder = existing.startOrder,
+                manuallyStopped = false,
+            )
+        } else app
+        val updated = current.filterNot { it.slug == merged.slug } + merged
         writeAppsJson(updated)
     }
 
@@ -607,6 +634,9 @@ EOF
                 put("installCommand", a.installCommand)
                 put("startCommand", a.startCommand)
                 put("path", a.path)
+                put("autoRestart", a.autoRestart)
+                put("startOrder", a.startOrder)
+                put("manuallyStopped", a.manuallyStopped)
                 put("createdAt", a.createdAt)
             })
         }
@@ -646,6 +676,9 @@ EOF
                         installCommand = o.optString("installCommand", ""),
                         startCommand = o.optString("startCommand", ""),
                         path = o.optString("path", "$APPS_BASE_DIR/$slug"),
+                        autoRestart = o.optBoolean("autoRestart", false),
+                        startOrder = o.optInt("startOrder", 10).coerceIn(1, 99),
+                        manuallyStopped = o.optBoolean("manuallyStopped", false),
                         createdAt = o.optLong("createdAt", 0L),
                     )
                 }

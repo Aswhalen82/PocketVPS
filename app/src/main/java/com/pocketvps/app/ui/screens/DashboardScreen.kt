@@ -194,6 +194,20 @@ fun DashboardScreen(
                 fontSize = 11.sp,
                 color = if (state.activeRuntime == "proot" && !state.prootAvailable) AccentRose else TextMuted,
             )
+            if (state.activeRuntime == "proot" && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                Spacer(Modifier.height(4.dp))
+                androidx.compose.material3.TextButton(
+                    onClick = onOpenSettings,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        "Android 12+: Fix Phantom Process Killer (Shizuku) →",
+                        fontSize = 11.sp,
+                        color = AccentCyan,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
         }
 
         // Hero status card

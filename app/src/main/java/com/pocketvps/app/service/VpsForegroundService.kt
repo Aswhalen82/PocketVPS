@@ -85,6 +85,7 @@ class VpsForegroundService : Service() {
                         if (controller.prefs.autoStartSshOnStart && info.sshInstalled) {
                             controller.chroot.startSshd()
                         }
+                        controller.supervisor.startOrderedOnBoot()
                     }
                 }
             }
@@ -100,6 +101,19 @@ class VpsForegroundService : Service() {
                 checkThermalAlert()
                 if (tick % 6 == 0) {
                     controller.refreshAll()
+                    val s = controller.state.value
+                    val runtimeReady = if (s.activeRuntime == "proot") s.prootAvailable else s.root.available
+                    if (runtimeReady && s.rootfs.installed && !s.busy) {
+                        controller.supervisor.tick()
+                        if (com.pocketvps.app.core.VpsToolboxManager.isBackupDue(
+                                controller.prefs.backupSchedule,
+                                controller.prefs.lastBackupAtMs,
+                                System.currentTimeMillis(),
+                            )
+                        ) {
+                            controller.runScheduledBackupIfDue()
+                        }
+                    }
                 }
                 updateNotification()
                 tick++

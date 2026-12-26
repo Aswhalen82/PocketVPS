@@ -149,21 +149,32 @@ class VpsToolboxManager(
     }
 
     // --- Backup & Restore VPS data ---
-    suspend fun createBackupToSdcard(onLine: (String) -> Unit = {}): ShellResult = withContext(Dispatchers.IO) {
+    fun getPreferredBackupDir(): File {
+        return if (chroot.useProotMode) {
+            (context.getExternalFilesDir("backups") ?: File(context.filesDir, "backups")).apply { mkdirs() }
+        } else {
+            File("/sdcard/PocketVPS-Backup")
+        }
+    }
+
+    suspend fun createBackupToSdcard(
+        containerId: String = "default",
+        maxKeep: Int = 3,
+        onLine: (String) -> Unit = {},
+    ): ShellResult = withContext(Dispatchers.IO) {
         val mountRes = chroot.mount(onLine)
         if (!mountRes.isSuccess) return@withContext mountRes
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
-        val outName = "pocketvps-backup-$stamp.tar.gz"
-        val hostDir = if (chroot.useProotMode) {
-            val ext = context.getExternalFilesDir("backups") ?: File(context.filesDir, "backups")
-            ext.mkdirs()
-            ext.absolutePath
+        val cleanId = ProotRuntime.sanitizeContainerId(containerId)
+        val outName = if (cleanId == "default") {
+            "pocketvps-backup-$stamp.tar.gz"
         } else {
-            "/sdcard/PocketVPS-Backup"
+            "pocketvps-backup-$cleanId-$stamp.tar.gz"
         }
+        val hostDir = getPreferredBackupDir().absolutePath
         val hostOut = "$hostDir/$outName"
         val rootfs = chroot.activeRootfsDir
-        onLine("==> Membuat backup VPS (/var/www/apps, /var/www/html, /etc/pocketvps, /root/.ssh, /etc/nginx)...")
+        onLine("==> Membuat backup VPS ($cleanId: /var/www/apps, /var/www/html, /etc/pocketvps, /root/.ssh, /etc/nginx)...")
         val cmd = """
             set -e
             mkdir -p ${RootShell.shellQuote(hostDir)}
@@ -181,8 +192,87 @@ class VpsToolboxManager(
             echo "OK: Backup tersimpan di $hostOut"
         """.trimIndent()
         val res = chroot.execHost(cmd, timeoutSec = 240, onLine = onLine)
-        if (res.isSuccess) logs.ok(TAG, "Backup dibuat: $hostOut")
+        if (res.isSuccess) {
+            logs.ok(TAG, "Backup dibuat: $hostOut")
+            val pruned = pruneOldBackups(maxKeep)
+            if (pruned > 0) {
+                onLine("OK: Retensi aktif — $pruned backup lama dihapus (simpan maks $maxKeep)")
+            }
+        }
         res
+    }
+
+    suspend fun listBackups(): List<File> = withContext(Dispatchers.IO) {
+        val dirs = buildList {
+            val ext = context.getExternalFilesDir("backups")
+            if (ext != null) add(ext)
+            add(File(context.filesDir, "backups"))
+            add(File("/sdcard/PocketVPS-Backup"))
+        }.distinctBy { it.absolutePath }
+
+        dirs.flatMap { d ->
+            d.listFiles { f -> f.isFile && f.name.startsWith("pocketvps-backup-") && f.name.endsWith(".tar.gz") }
+                ?.toList()
+                .orEmpty()
+        }.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+    }
+
+    suspend fun pruneOldBackups(maxKeep: Int): Int = withContext(Dispatchers.IO) {
+        val safeKeep = maxKeep.coerceIn(1, 20)
+        val dir = getPreferredBackupDir()
+        val directFiles = dir.listFiles { f ->
+            f.isFile && f.name.startsWith("pocketvps-backup-") && f.name.endsWith(".tar.gz")
+        }?.toList().orEmpty()
+        if (directFiles.isNotEmpty()) {
+            val toDelete = selectBackupsToPrune(directFiles, safeKeep)
+            var deleted = 0
+            toDelete.forEach { if (it.delete()) deleted++ }
+            return@withContext deleted
+        }
+        if (!chroot.useProotMode) {
+            val qDir = RootShell.shellQuote(dir.absolutePath)
+            val res = RootShell.exec(
+                """
+                    if [ -d $qDir ]; then
+                        COUNT=$(ls -1t $qDir/pocketvps-backup-*.tar.gz 2>/dev/null | wc -l)
+                        if [ "${'$'}COUNT" -gt $safeKeep ]; then
+                            DEL=$(ls -1t $qDir/pocketvps-backup-*.tar.gz 2>/dev/null | tail -n +${safeKeep + 1})
+                            echo "${'$'}DEL" | xargs -r rm -f
+                            echo "${'$'}DEL" | wc -l
+                        else
+                            echo 0
+                        fi
+                    else
+                        echo 0
+                    fi
+                """.trimIndent(),
+                timeoutSec = 15,
+            )
+            return@withContext res.stdout.trim().lines().lastOrNull()?.trim()?.toIntOrNull() ?: 0
+        }
+        0
+    }
+
+    suspend fun deleteBackup(file: File): Boolean = withContext(Dispatchers.IO) {
+        if (file.delete()) return@withContext true
+        if (!chroot.useProotMode) {
+            return@withContext RootShell.exec("rm -f ${RootShell.shellQuote(file.absolutePath)}", timeoutSec = 10).isSuccess
+        }
+        false
+    }
+
+    suspend fun stageBackupForShare(file: File): File? = withContext(Dispatchers.IO) {
+        if (file.isFile && file.canRead()) return@withContext file
+        if (!chroot.useProotMode) {
+            val shareDir = File(context.cacheDir, "shared_backups").apply { mkdirs() }
+            val dst = File(shareDir, file.name)
+            val res = RootShell.exec(
+                "cp ${RootShell.shellQuote(file.absolutePath)} ${RootShell.shellQuote(dst.absolutePath)} && chmod 644 ${RootShell.shellQuote(dst.absolutePath)}",
+                timeoutSec = 30,
+            )
+            if (res.isSuccess && dst.isFile) return@withContext dst
+        }
+        null
     }
 
     suspend fun restoreBackupFromUri(uri: Uri, onLine: (String) -> Unit = {}): ShellResult = withContext(Dispatchers.IO) {
@@ -313,6 +403,25 @@ class VpsToolboxManager(
     companion object {
         const val TAG = "Toolbox"
         const val STARTUP_SCRIPT_PATH = "/etc/pocketvps/services.sh"
+        const val DAY_MS = 24L * 60L * 60L * 1000L
+        const val WEEK_MS = 7L * DAY_MS
+
+        fun isBackupDue(schedule: String, lastBackupAtMs: Long, nowMs: Long): Boolean {
+            val intervalMs = when (schedule) {
+                "daily" -> DAY_MS
+                "weekly" -> WEEK_MS
+                else -> return false
+            }
+            return lastBackupAtMs <= 0L || (nowMs - lastBackupAtMs) >= intervalMs
+        }
+
+        fun selectBackupsToPrune(files: List<File>, maxKeep: Int): List<File> {
+            val safeKeep = maxKeep.coerceIn(1, 20)
+            val sorted = files.sortedWith(
+                compareByDescending<File> { it.lastModified() }.thenByDescending { it.name },
+            )
+            return if (sorted.size <= safeKeep) emptyList() else sorted.drop(safeKeep)
+        }
 
         fun parseCrontab(raw: String): List<CronJob> {
             return raw.lineSequence()

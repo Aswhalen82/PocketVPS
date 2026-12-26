@@ -348,7 +348,41 @@ fun DeployScreen(
                         Spacer(Modifier.height(6.dp))
                         CopyableRow("URL App", "http://${state.metrics.primaryIp}:${app.port}")
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Auto-Restart", fontSize = 11.sp, color = TextMuted)
+                            androidx.compose.material3.Switch(
+                                checked = app.autoRestart,
+                                onCheckedChange = { controller.setAppAutoRestart(app, it) },
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Urutan", fontSize = 11.sp, color = TextMuted)
+                            TextButton(
+                                onClick = { controller.setAppStartOrder(app, app.startOrder - 1) },
+                                enabled = app.startOrder > 1,
+                            ) { Text("-", color = AccentCyan, fontWeight = FontWeight.Bold) }
+                            Text("#${app.startOrder}", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = TextPrimary)
+                            TextButton(
+                                onClick = { controller.setAppStartOrder(app, app.startOrder + 1) },
+                                enabled = app.startOrder < 99,
+                            ) { Text("+", color = AccentCyan, fontWeight = FontWeight.Bold) }
+                        }
+                    }
+                    if (app.restartCount > 0) {
+                        Text(
+                            "Supervisor restart: ${app.restartCount}x",
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = AccentAmber,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             onClick = {

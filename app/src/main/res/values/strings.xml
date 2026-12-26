@@ -4,4 +4,11 @@
     <string name="notif_channel_desc">Menampilkan status server Linux, panel web, SSH, dan tunnel 24/7.</string>
     <string name="notif_alert_channel_name">PocketVPS Peringatan</string>
     <string name="notif_alert_channel_desc">Peringatan suhu tinggi atau status baterai saat server aktif.</string>
+    <string name="tile_server_label">PocketVPS</string>
+    <string name="shortcut_toggle_short">Server ON/OFF</string>
+    <string name="shortcut_toggle_long">Nyalakan / Hentikan Server</string>
+    <string name="shortcut_shell_short">Buka Shell</string>
+    <string name="shortcut_shell_long">Buka Terminal Shell</string>
+    <string name="shortcut_files_short">File Manager</string>
+    <string name="shortcut_files_long">Buka File Manager</string>
 </resources>
