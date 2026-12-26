@@ -169,7 +169,7 @@ class TunnelManager(
         tunnelJob?.cancel()
         tunnelJob = null
         scope.launch {
-            RootShell.exec("pkill -f 'cloudflared tunnel' 2>/dev/null || true", timeoutSec = 10)
+            chroot.execHost("pkill -f 'cloudflared tunnel' 2>/dev/null || true", timeoutSec = 10)
         }
         if (_state.value.running || _state.value.publicUrl.isNotEmpty()) {
             logs.info(TAG, "Cloudflare Tunnel dihentikan")
@@ -182,15 +182,16 @@ class TunnelManager(
     }
 
     suspend fun refreshExtraAgents() = withContext(Dispatchers.IO) {
-        val check = RootShell.exec(
+        val rDir = RootShell.shellQuote(chroot.activeRootfsDir)
+        val check = chroot.execHost(
             """
                 TS=0
                 TS_IP=""
                 if pm list packages 2>/dev/null | grep -q 'com.tailscale.ipn'; then TS=1; fi
                 if command -v tailscale >/dev/null 2>&1; then TS=1; TS_IP=$(tailscale ip -4 2>/dev/null | head -n1); fi
-                if [ -x ${RootShell.shellQuote(ChrootManager.ROOTFS_DIR)}/usr/bin/tailscale ]; then TS=1; fi
+                if [ -x $rDir/usr/bin/tailscale ]; then TS=1; fi
                 NG=0
-                if [ -x ${RootShell.shellQuote(ChrootManager.ROOTFS_DIR)}/usr/local/bin/ngrok ] || [ -x ${RootShell.shellQuote(ChrootManager.ROOTFS_DIR)}/usr/bin/ngrok ]; then NG=1; fi
+                if [ -x $rDir/usr/local/bin/ngrok ] || [ -x $rDir/usr/bin/ngrok ]; then NG=1; fi
                 echo "TS=${'$'}TS"
                 echo "TS_IP=${'$'}TS_IP"
                 echo "NG=${'$'}NG"

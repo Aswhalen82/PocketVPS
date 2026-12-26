@@ -247,8 +247,14 @@ fun TerminalScreen(controller: VpsController) {
             ) {
                 TerminalMode.entries.forEach { m ->
                     val isSelected = sessionState?.mode == m
+                    val isProot = controller.chroot.useProotMode
+                    val modeText = if (m == TerminalMode.CHROOT) {
+                        if (isProot) "PRoot" else "Linux"
+                    } else {
+                        if (isProot) "Host" else "Root"
+                    }
                     Text(
-                        text = if (m == TerminalMode.CHROOT) "Linux" else "Root",
+                        text = modeText,
                         fontSize = 11.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                         color = if (isSelected) Color(0xFF04222A) else TextMuted,

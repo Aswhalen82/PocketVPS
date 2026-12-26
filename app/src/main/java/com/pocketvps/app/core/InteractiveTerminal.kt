@@ -31,11 +31,13 @@ data class TerminalSessionState(
 class InteractiveTerminalSession(
     val id: Int,
     initialMode: TerminalMode = TerminalMode.CHROOT,
+    private val prootProvider: (() -> ProotRuntime?)? = null,
+    private val isProotModeProvider: (() -> Boolean)? = null,
 ) {
     private val _state = MutableStateFlow(
         TerminalSessionState(
             id = id,
-            title = if (initialMode == TerminalMode.CHROOT) "Linux #$id" else "Root #$id",
+            title = if (initialMode == TerminalMode.CHROOT) "Linux #$id" else "Host #$id",
             mode = initialMode,
         ),
     )
@@ -56,7 +58,12 @@ class InteractiveTerminalSession(
         synchronized(bufLock) {
             outputBuf.setLength(0)
         }
-        val title = if (mode == TerminalMode.CHROOT) "Linux #$id" else "Root #$id"
+        val prootMode = isProotModeProvider?.invoke() == true
+        val title = if (mode == TerminalMode.CHROOT) {
+            if (prootMode) "PRoot #$id" else "Linux #$id"
+        } else {
+            if (prootMode) "Host #$id" else "Root #$id"
+        }
         _state.value = _state.value.copy(
             mode = mode,
             title = title,
@@ -65,19 +72,22 @@ class InteractiveTerminalSession(
             output = "",
         )
 
-        val suCmd = buildInteractiveShellCommand(mode)
+        val pb = buildProcessBuilder(mode, prootMode)
         try {
-            val proc = ProcessBuilder(suCmd)
-                .redirectErrorStream(true)
-                .start()
+            val proc = pb.start()
             process = proc
             writer = OutputStreamWriter(proc.outputStream, Charsets.UTF_8)
 
             // Initialize clean prompt & terminal type on start
-            val initMsg = if (mode == TerminalMode.CHROOT) {
-                "PocketVPS Interactive Shell (Linux Chroot) — ketik perintah, Ctrl+C untuk hentikan.\n"
-            } else {
-                "PocketVPS Interactive Shell (Android Root) — hati-hati dengan perintah sistem.\n"
+            val initMsg = when {
+                mode == TerminalMode.CHROOT && prootMode ->
+                    "PocketVPS Interactive Shell (Non-Root PRoot) — ketik perintah, Ctrl+C untuk hentikan.\n"
+                mode == TerminalMode.CHROOT ->
+                    "PocketVPS Interactive Shell (Linux Chroot) — ketik perintah, Ctrl+C untuk hentikan.\n"
+                prootMode ->
+                    "PocketVPS Interactive Shell (Android Non-Root Host).\n"
+                else ->
+                    "PocketVPS Interactive Shell (Android Root) — hati-hati dengan perintah sistem.\n"
             }
             appendOutput(initMsg)
 
@@ -112,6 +122,28 @@ class InteractiveTerminalSession(
             appendOutput("ERROR: Gagal memulai sesi terminal: ${e.message}\n")
             _state.value = _state.value.copy(running = false)
         }
+    }
+
+    private fun buildProcessBuilder(mode: TerminalMode, prootMode: Boolean): ProcessBuilder {
+        if (prootMode) {
+            val proot = prootProvider?.invoke()
+            return if (mode == TerminalMode.CHROOT && proot != null && proot.isAvailable()) {
+                val inner = """
+                    if command -v python3 >/dev/null 2>&1; then
+                        printf "__PVPS_PTY__"
+                        exec python3 -c 'import pty, os; os.environ["TERM"]="xterm-256color"; pty.spawn(["/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"])'
+                    elif [ -x /bin/bash ]; then
+                        exec /bin/bash -i
+                    else
+                        exec /bin/sh -i
+                    fi
+                """.trimIndent()
+                proot.buildProcessBuilder(inner, cwd = "/root", interactive = true)
+            } else {
+                ProcessBuilder("/system/bin/sh", "-i").redirectErrorStream(true)
+            }
+        }
+        return ProcessBuilder(buildInteractiveShellCommand(mode)).redirectErrorStream(true)
     }
 
     fun sendCommand(command: String) {
@@ -224,7 +256,10 @@ class InteractiveTerminalSession(
     }
 }
 
-class TerminalSessionManager {
+class TerminalSessionManager(
+    private val prootProvider: (() -> ProotRuntime?)? = null,
+    private val isProotModeProvider: (() -> Boolean)? = null,
+) {
     private val nextId = AtomicInteger(1)
     private val _sessions = MutableStateFlow<List<InteractiveTerminalSession>>(emptyList())
     val sessions: StateFlow<List<InteractiveTerminalSession>> = _sessions.asStateFlow()
@@ -237,7 +272,12 @@ class TerminalSessionManager {
     }
 
     fun createSession(mode: TerminalMode = TerminalMode.CHROOT): InteractiveTerminalSession {
-        val session = InteractiveTerminalSession(nextId.getAndIncrement(), mode)
+        val session = InteractiveTerminalSession(
+            id = nextId.getAndIncrement(),
+            initialMode = mode,
+            prootProvider = prootProvider,
+            isProotModeProvider = isProotModeProvider,
+        )
         _sessions.value = _sessions.value + session
         _activeSessionId.value = session.id
         session.start(mode)

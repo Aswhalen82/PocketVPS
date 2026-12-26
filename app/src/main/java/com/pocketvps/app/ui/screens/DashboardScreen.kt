@@ -90,12 +90,15 @@ fun DashboardScreen(
         ) {
             Column {
                 Text("PocketVPS", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                val runtimeSubtitle = if (state.activeRuntime == "proot") {
+                    "Mode Non-Root (PRoot) • ${r.arch.ifBlank { "arm64" }}"
+                } else if (state.root.available) {
+                    "${state.root.manager}${if (state.root.mountMasterSupported) " (-mm)" else ""} • ${r.arch.ifBlank { "arm64" }}"
+                } else {
+                    "Non-root terdeteksi • Pilih PRoot"
+                }
                 Text(
-                    if (state.root.available) {
-                        "${state.root.manager}${if (state.root.mountMasterSupported) " (-mm)" else ""} • ${r.arch.ifBlank { "arm64" }}"
-                    } else {
-                        "Akses root belum aktif"
-                    },
+                    runtimeSubtitle,
                     color = TextMuted,
                     fontSize = 12.sp,
                 )
@@ -128,6 +131,69 @@ fun DashboardScreen(
                     )
                 }
             }
+        }
+
+        // Runtime Mode Selector (Auto / Root Chroot / Non-Root PRoot)
+        VpsCard(borderColor = if (state.activeRuntime == "proot") AccentCyan.copy(alpha = 0.55f) else BorderSlate) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Mode Runtime VPS", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimary)
+                StatusPill(
+                    label = if (state.activeRuntime == "proot") "AKTIF: PRoot" else "AKTIF: Root Chroot",
+                    color = if (state.activeRuntime == "proot") AccentCyan else AccentEmerald,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                com.pocketvps.app.model.RuntimeMode.entries.forEach { mode ->
+                    val selected = state.runtimeMode == mode
+                    if (selected) {
+                        Button(
+                            onClick = { controller.setRuntimeMode(mode) },
+                            enabled = !state.busy,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AccentCyan,
+                                contentColor = Color(0xFF04222A),
+                            ),
+                        ) {
+                            Text(mode.shortLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { controller.setRuntimeMode(mode) },
+                            enabled = !state.busy,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                        ) {
+                            Text(mode.shortLabel, fontSize = 12.sp, color = TextPrimary, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                when {
+                    state.activeRuntime == "proot" && !state.prootAvailable -> state.prootDetails
+                    state.activeRuntime == "proot" ->
+                        "Tanpa root: memakai PRoot (${r.path}). Gunakan port >= 1024 & matikan optimasi baterai. Di Android 12+, matikan Phantom Process Killer bila proses berat berhenti."
+                    state.root.available ->
+                        "Root aktif (${state.root.manager}): performa Linux chroot native & semua port terbuka."
+                    else ->
+                        "Root tidak terdeteksi — aktifkan PRoot (Non-Root) atau pakai mode Auto."
+                },
+                fontSize = 11.sp,
+                color = if (state.activeRuntime == "proot" && !state.prootAvailable) AccentRose else TextMuted,
+            )
         }
 
         // Hero status card
@@ -280,13 +346,21 @@ fun DashboardScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 StatusPill(
-                    label = if (state.root.available) "Root: OK" else "Root: OFF",
-                    color = if (state.root.available) AccentEmerald else AccentRose,
+                    label = if (state.activeRuntime == "proot") {
+                        if (state.prootAvailable) "PRoot: OK" else "PRoot: N/A"
+                    } else {
+                        if (state.root.available) "Root: OK" else "Root: OFF"
+                    },
+                    color = if (state.activeRuntime == "proot") {
+                        if (state.prootAvailable) AccentCyan else AccentRose
+                    } else {
+                        if (state.root.available) AccentEmerald else AccentRose
+                    },
                 )
                 StatusPill(
                     label = when {
-                        r.mounted -> "Chroot: Mounted"
-                        r.installed -> "Chroot: Ready"
+                        r.mounted -> if (state.activeRuntime == "proot") "PRoot: Ready" else "Chroot: Mounted"
+                        r.installed -> "Linux: Terpasang"
                         else -> "Linux: Kosong"
                     },
                     color = if (r.mounted) AccentEmerald else AccentAmber,

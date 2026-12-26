@@ -35,7 +35,10 @@ class VpsController private constructor(private val appContext: Context) {
     val chroot = ChrootManager(appContext, prefs, logs)
     val deployer = com.pocketvps.app.core.AppDeployManager(appContext, chroot, logs)
     val toolbox = com.pocketvps.app.core.VpsToolboxManager(appContext, chroot, logs)
-    val terminalSessions = com.pocketvps.app.core.TerminalSessionManager()
+    val terminalSessions = com.pocketvps.app.core.TerminalSessionManager(
+        prootProvider = { chroot.proot },
+        isProotModeProvider = { chroot.useProotMode },
+    )
     val tunnel = TunnelManager(chroot, prefs, logs)
     val httpServer = AdminHttpServer(appContext, prefs, logs, this)
 
@@ -49,6 +52,10 @@ class VpsController private constructor(private val appContext: Context) {
         VpsState(
             webPort = prefs.webPort,
             sshPort = prefs.sshPort,
+            runtimeMode = prefs.runtimeMode,
+            activeRuntime = if (prefs.runtimeMode == com.pocketvps.app.model.RuntimeMode.NON_ROOT_PROOT) "proot" else "root",
+            prootAvailable = chroot.proot.isAvailable(),
+            prootDetails = chroot.proot.describeAvailability(),
             bindAllInterfaces = prefs.bindAllInterfaces,
             autoStartBoot = prefs.autoStartBoot,
             autoMountOnStart = prefs.autoMountOnStart,
@@ -104,6 +111,7 @@ class VpsController private constructor(private val appContext: Context) {
         _state.value = _state.value.copy(
             webPort = prefs.webPort,
             sshPort = prefs.sshPort,
+            runtimeMode = prefs.runtimeMode,
             bindAllInterfaces = prefs.bindAllInterfaces,
             autoStartBoot = prefs.autoStartBoot,
             autoMountOnStart = prefs.autoMountOnStart,
@@ -113,6 +121,25 @@ class VpsController private constructor(private val appContext: Context) {
             wifiLockEnabled = prefs.wifiLockEnabled,
             thermalLimitC = prefs.thermalLimitC,
         )
+    }
+
+    fun setRuntimeMode(mode: com.pocketvps.app.model.RuntimeMode) {
+        prefs.runtimeMode = mode
+        val prootOk = chroot.proot.isAvailable()
+        val effective = com.pocketvps.app.core.ProotRuntime.resolveEffectiveRuntime(
+            requestedMode = mode,
+            rootAvailable = _state.value.root.available,
+            prootAvailable = prootOk,
+        )
+        chroot.useProotMode = (effective == "proot")
+        logs.info("Runtime", "Mode runtime diubah ke ${mode.label} (aktif: ${effective.uppercase()})")
+        _state.value = _state.value.copy(
+            runtimeMode = mode,
+            activeRuntime = effective,
+            prootAvailable = prootOk,
+            prootDetails = chroot.proot.describeAvailability(),
+        )
+        refreshAllAsync()
     }
 
     fun sampleMetricsOnly() {
@@ -128,32 +155,53 @@ class VpsController private constructor(private val appContext: Context) {
 
     suspend fun refreshAll() {
         val metrics = monitor.sample(prefs.thermalLimitC)
-        val rootStatus = if (!_state.value.root.checked || !_state.value.root.available) {
+        val rootStatus = if (!_state.value.root.checked || (!_state.value.root.available && prefs.runtimeMode != com.pocketvps.app.model.RuntimeMode.NON_ROOT_PROOT)) {
             RootShell.detectRoot()
         } else {
             _state.value.root
         }
-        val rootfsInfo = if (rootStatus.available) {
+        val prootOk = chroot.proot.isAvailable()
+        val prootDesc = chroot.proot.describeAvailability()
+        val effective = com.pocketvps.app.core.ProotRuntime.resolveEffectiveRuntime(
+            requestedMode = prefs.runtimeMode,
+            rootAvailable = rootStatus.available,
+            prootAvailable = prootOk,
+        )
+        val isProot = effective == "proot"
+        chroot.useProotMode = isProot
+
+        val runtimeReady = if (isProot) prootOk else rootStatus.available
+        val rootfsInfo = if (runtimeReady) {
             chroot.inspectStatus(rootStatus.busyboxPath)
         } else {
-            _state.value.rootfs.copy(arch = chroot.detectAlpineArch())
+            _state.value.rootfs.copy(
+                installed = false,
+                mounted = false,
+                arch = chroot.detectAlpineArch(),
+                path = chroot.activeRootfsDir,
+            )
         }
-        val apps = if (rootStatus.available && rootfsInfo.installed) {
+        val apps = if (runtimeReady && rootfsInfo.installed) {
             runCatching { deployer.listApps() }.getOrDefault(emptyList())
         } else {
             emptyList()
         }
-        if (rootStatus.available) {
+        if (runtimeReady) {
             tunnel.refreshExtraAgents()
         }
+        val effSshPort = com.pocketvps.app.core.ProotRuntime.effectiveSshPortForMode(prefs.sshPort, isProot)
         _state.value = _state.value.copy(
             root = rootStatus,
+            runtimeMode = prefs.runtimeMode,
+            activeRuntime = effective,
+            prootAvailable = prootOk,
+            prootDetails = prootDesc,
             rootfs = rootfsInfo,
             metrics = metrics,
             deployedApps = apps,
             webServerRunning = httpServer.isRunning,
             webPort = prefs.webPort,
-            sshPort = prefs.sshPort,
+            sshPort = effSshPort,
         )
     }
 
@@ -185,14 +233,15 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Install $title + OpenSSH")
             setBusy(true, "Menyiapkan $title...")
-            val root = ensureRoot() ?: run {
-                appendConsole("ERROR: Akses root tidak tersedia.")
+            if (!ensureRuntimeReady()) {
+                appendConsole("ERROR: ${runtimeUnavailableMessage()}")
                 endConsole(1)
                 return@launch setBusy(false, "")
             }
+            val busybox = if (chroot.useProotMode) "" else _state.value.root.busyboxPath
             val res = chroot.installDistro(
                 distroId = distroId,
-                busyboxPath = root.busyboxPath,
+                busyboxPath = busybox,
                 onProgress = { p, msg ->
                     _state.value = _state.value.copy(downloadProgress = p, busyMessage = msg)
                 },
@@ -228,7 +277,7 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Deploy Git: $name")
             setBusy(true, "Meng-clone & menjalankan $name...")
-            val code = if (ensureRoot() != null) {
+            val code = if (ensureRuntimeReady()) {
                 deployer.deployFromGit(
                     name = name,
                     repoUrl = repoUrl,
@@ -240,7 +289,7 @@ class VpsController private constructor(private val appContext: Context) {
                     onLine = { appendConsole(it) },
                 ).exitCode
             } else {
-                appendConsole("ERROR: Akses root tidak tersedia.")
+                appendConsole("ERROR: ${runtimeUnavailableMessage()}")
                 1
             }
             endConsole(code)
@@ -261,7 +310,7 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Deploy File: $name")
             setBusy(true, "Mengekstrak & menjalankan $name...")
-            val code = if (ensureRoot() != null) {
+            val code = if (ensureRuntimeReady()) {
                 deployer.deployFromLocalFile(
                     name = name,
                     uri = uri,
@@ -272,7 +321,7 @@ class VpsController private constructor(private val appContext: Context) {
                     onLine = { appendConsole(it) },
                 ).exitCode
             } else {
-                appendConsole("ERROR: Akses root tidak tersedia.")
+                appendConsole("ERROR: ${runtimeUnavailableMessage()}")
                 1
             }
             endConsole(code)
@@ -286,10 +335,10 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Template Bot WA (Baileys)")
             setBusy(true, "Membuat starter Bot WA...")
-            val code = if (ensureRoot() != null) {
+            val code = if (ensureRuntimeReady()) {
                 deployer.createWaBotTemplate(name) { appendConsole(it) }.exitCode
             } else {
-                appendConsole("ERROR: Akses root tidak tersedia.")
+                appendConsole("ERROR: ${runtimeUnavailableMessage()}")
                 1
             }
             endConsole(code)
@@ -302,7 +351,7 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Start App: ${app.name}")
             setBusy(true, "Menyalakan ${app.name}...")
-            val code = if (ensureRoot() != null) deployer.startApp(app) { appendConsole(it) }.exitCode else 1
+            val code = if (ensureRuntimeReady()) deployer.startApp(app) { appendConsole(it) }.exitCode else 1
             endConsole(code)
             refreshAll()
             setBusy(false, "")
@@ -313,7 +362,7 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Stop App: ${app.name}")
             setBusy(true, "Menghentikan ${app.name}...")
-            val code = if (ensureRoot() != null) deployer.stopApp(app) { appendConsole(it) }.exitCode else 1
+            val code = if (ensureRuntimeReady()) deployer.stopApp(app) { appendConsole(it) }.exitCode else 1
             endConsole(code)
             refreshAll()
             setBusy(false, "")
@@ -325,7 +374,7 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Git Pull & Restart: ${app.name}")
             setBusy(true, "Memperbarui ${app.name}...")
-            val code = if (ensureRoot() != null) deployer.pullAndRestart(app) { appendConsole(it) }.exitCode else 1
+            val code = if (ensureRuntimeReady()) deployer.pullAndRestart(app) { appendConsole(it) }.exitCode else 1
             endConsole(code)
             refreshAll()
             setBusy(false, "")
@@ -345,7 +394,7 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Hapus App: ${app.name}")
             setBusy(true, "Menghapus ${app.name}...")
-            val code = if (ensureRoot() != null) deployer.deleteApp(app) { appendConsole(it) }.exitCode else 1
+            val code = if (ensureRuntimeReady()) deployer.deleteApp(app) { appendConsole(it) }.exitCode else 1
             endConsole(code)
             refreshAll()
             setBusy(false, "")
@@ -357,14 +406,15 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Install Custom Rootfs (URL)")
             setBusy(true, "Mengunduh rootfs custom...")
-            val root = ensureRoot() ?: run {
-                appendConsole("ERROR: Akses root tidak tersedia.")
+            if (!ensureRuntimeReady()) {
+                appendConsole("ERROR: ${runtimeUnavailableMessage()}")
                 endConsole(1)
                 return@launch setBusy(false, "")
             }
+            val busybox = if (chroot.useProotMode) "" else _state.value.root.busyboxPath
             val res = chroot.installFromCustomUrl(
                 urlStr = url,
-                busyboxPath = root.busyboxPath,
+                busyboxPath = busybox,
                 onProgress = { p, msg ->
                     _state.value = _state.value.copy(downloadProgress = p, busyMessage = msg)
                 },
@@ -381,14 +431,15 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Impor Rootfs Lokal")
             setBusy(true, "Mengimpor rootfs lokal...")
-            val root = ensureRoot() ?: run {
-                appendConsole("ERROR: Akses root tidak tersedia.")
+            if (!ensureRuntimeReady()) {
+                appendConsole("ERROR: ${runtimeUnavailableMessage()}")
                 endConsole(1)
                 return@launch setBusy(false, "")
             }
+            val busybox = if (chroot.useProotMode) "" else _state.value.root.busyboxPath
             val res = chroot.importLocalTarball(
                 uri = uri,
-                busyboxPath = root.busyboxPath,
+                busyboxPath = busybox,
                 onProgress = { p, msg ->
                     _state.value = _state.value.copy(downloadProgress = p, busyMessage = msg)
                 },
@@ -404,14 +455,14 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Mount Linux Chroot")
             setBusy(true, "Mounting Linux chroot...")
-            val code = if (ensureRoot() != null) {
+            val code = if (ensureRuntimeReady()) {
                 val res = chroot.mount { appendConsole(it) }
                 if (res.isSuccess) {
                     chroot.runCustomStartupScript()
                 }
                 res.exitCode
             } else {
-                appendConsole("ERROR: Akses root tidak tersedia.")
+                appendConsole("ERROR: ${runtimeUnavailableMessage()}")
                 1
             }
             endConsole(code)
@@ -437,13 +488,13 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Bootstrap OpenSSH, SFTP & Tools")
             setBusy(true, "Memasang OpenSSH, SFTP & tools...")
-            val code = if (ensureRoot() != null) {
+            val code = if (ensureRuntimeReady()) {
                 chroot.bootstrapSshAndTools { line ->
                     appendConsole(line)
                     logs.info("Bootstrap", line)
                 }.exitCode
             } else {
-                appendConsole("ERROR: Akses root tidak tersedia.")
+                appendConsole("ERROR: ${runtimeUnavailableMessage()}")
                 1
             }
             endConsole(code)
@@ -456,10 +507,10 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Start OpenSSH Server")
             setBusy(true, "Menyalakan OpenSSH server...")
-            val code = if (ensureRoot() != null) {
+            val code = if (ensureRuntimeReady()) {
                 chroot.startSshd { appendConsole(it) }.exitCode
             } else {
-                appendConsole("ERROR: Akses root tidak tersedia.")
+                appendConsole("ERROR: ${runtimeUnavailableMessage()}")
                 1
             }
             endConsole(code)
@@ -472,10 +523,10 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Stop OpenSSH Server")
             setBusy(true, "Menghentikan OpenSSH server...")
-            val code = if (ensureRoot() != null) {
+            val code = if (ensureRuntimeReady()) {
                 chroot.stopSshd { appendConsole(it) }.exitCode
             } else {
-                appendConsole("ERROR: Akses root tidak tersedia.")
+                appendConsole("ERROR: ${runtimeUnavailableMessage()}")
                 1
             }
             endConsole(code)
@@ -490,12 +541,12 @@ class VpsController private constructor(private val appContext: Context) {
             beginConsole("Hapus Rootfs Linux")
             setBusy(true, "Menghapus rootfs Linux...")
             tunnel.stopTunnel()
-            val code = if (ensureRoot() != null) {
+            val code = if (ensureRuntimeReady()) {
                 val res = chroot.deleteRootfs()
                 appendConsole(res.combined.ifBlank { "Rootfs dihapus." })
                 res.exitCode
             } else {
-                appendConsole("ERROR: Akses root tidak tersedia.")
+                appendConsole("ERROR: ${runtimeUnavailableMessage()}")
                 1
             }
             endConsole(code)
@@ -509,13 +560,13 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Install ${stack.title}")
             setBusy(true, "Memasang ${stack.title}...")
-            val code = if (ensureRoot() != null) {
+            val code = if (ensureRuntimeReady()) {
                 chroot.installPackageStack(stack) { line ->
                     appendConsole(line)
                     logs.info("APK", line)
                 }.exitCode
             } else {
-                appendConsole("ERROR: Akses root tidak tersedia.")
+                appendConsole("ERROR: ${runtimeUnavailableMessage()}")
                 1
             }
             endConsole(code)
@@ -529,13 +580,13 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Install cloudflared")
             setBusy(true, "Memasang cloudflared...")
-            val code = if (ensureRoot() != null) {
+            val code = if (ensureRuntimeReady()) {
                 tunnel.installCloudflared { line ->
                     appendConsole(line)
                     logs.info("Tunnel", line)
                 }.exitCode
             } else {
-                appendConsole("ERROR: Akses root tidak tersedia.")
+                appendConsole("ERROR: ${runtimeUnavailableMessage()}")
                 1
             }
             endConsole(code)
@@ -549,10 +600,10 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Backup VPS ke /sdcard/PocketVPS-Backup")
             setBusy(true, "Membuat arsip backup...")
-            val code = if (ensureRoot() != null) {
+            val code = if (ensureRuntimeReady()) {
                 toolbox.createBackupToSdcard { appendConsole(it) }.exitCode
             } else {
-                appendConsole("ERROR: Akses root tidak tersedia.")
+                appendConsole("ERROR: ${runtimeUnavailableMessage()}")
                 1
             }
             endConsole(code)
@@ -565,10 +616,10 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Restore Backup VPS")
             setBusy(true, "Mengekstrak backup...")
-            val code = if (ensureRoot() != null) {
+            val code = if (ensureRuntimeReady()) {
                 toolbox.restoreBackupFromUri(uri) { appendConsole(it) }.exitCode
             } else {
-                appendConsole("ERROR: Akses root tidak tersedia.")
+                appendConsole("ERROR: ${runtimeUnavailableMessage()}")
                 1
             }
             endConsole(code)
@@ -582,7 +633,7 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Atur Timezone: $tz")
             setBusy(true, "Mengatur timezone...")
-            val code = if (ensureRoot() != null) {
+            val code = if (ensureRuntimeReady()) {
                 toolbox.setTimezone(tz) { appendConsole(it) }.exitCode
             } else 1
             endConsole(code)
@@ -595,7 +646,7 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Bersihkan Cache Sistem")
             setBusy(true, "Membersihkan cache...")
-            val code = if (ensureRoot() != null) {
+            val code = if (ensureRuntimeReady()) {
                 toolbox.cleanCaches { appendConsole(it) }.exitCode
             } else 1
             endConsole(code)
@@ -609,7 +660,7 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Diagnostik Jaringan")
             setBusy(true, "Menjalankan DNS / ping / WAN IP...")
-            val code = if (ensureRoot() != null) {
+            val code = if (ensureRuntimeReady()) {
                 toolbox.runNetworkDiagnostic { appendConsole(it) }.exitCode
             } else 1
             endConsole(code)
@@ -622,7 +673,7 @@ class VpsController private constructor(private val appContext: Context) {
         scope.launch {
             beginConsole("Update Kebijakan SSH")
             setBusy(true, "Menerapkan konfigurasi sshd...")
-            val code = if (ensureRoot() != null) {
+            val code = if (ensureRuntimeReady()) {
                 val cfg = chroot.configureSsh()
                 appendConsole(cfg.combined.ifBlank { if (cfg.isSuccess) "OK: sshd_config diperbarui" else "ERROR" })
                 if (cfg.isSuccess && _state.value.rootfs.sshRunning) {
@@ -709,7 +760,7 @@ class VpsController private constructor(private val appContext: Context) {
     suspend fun executeCommandDirect(mode: TerminalMode, command: String): ShellResult {
         return when (mode) {
             TerminalMode.CHROOT -> chroot.execInChroot(command, timeoutSec = 180)
-            TerminalMode.ANDROID_ROOT -> RootShell.exec(command, timeoutSec = 120)
+            TerminalMode.ANDROID_ROOT -> chroot.execHost(command, timeoutSec = 120)
         }
     }
 
@@ -743,6 +794,41 @@ class VpsController private constructor(private val appContext: Context) {
 
     fun clearTerminal() {
         _terminalEntries.value = emptyList()
+    }
+
+    private fun runtimeUnavailableMessage(): String {
+        return if (chroot.useProotMode) {
+            chroot.proot.describeAvailability()
+        } else {
+            "Akses root tidak tersedia. Pilih mode Non-Root (PRoot) di Home / Setelan jika HP belum di-root."
+        }
+    }
+
+    private suspend fun ensureRuntimeReady(): Boolean {
+        val prootOk = chroot.proot.isAvailable()
+        return when (prefs.runtimeMode) {
+            com.pocketvps.app.model.RuntimeMode.NON_ROOT_PROOT -> {
+                chroot.useProotMode = true
+                prootOk
+            }
+            com.pocketvps.app.model.RuntimeMode.ROOT_CHROOT -> {
+                chroot.useProotMode = false
+                ensureRoot() != null
+            }
+            com.pocketvps.app.model.RuntimeMode.AUTO -> {
+                val rootOk = ensureRoot() != null
+                if (rootOk) {
+                    chroot.useProotMode = false
+                    true
+                } else if (prootOk) {
+                    chroot.useProotMode = true
+                    _state.value = _state.value.copy(activeRuntime = "proot", prootAvailable = true)
+                    true
+                } else {
+                    false
+                }
+            }
+        }
     }
 
     private suspend fun ensureRoot() = _state.value.root.takeIf { it.available } ?: RootShell.detectRoot().also {

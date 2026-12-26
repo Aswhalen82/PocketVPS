@@ -182,8 +182,10 @@
       const pills = $('#status-pills');
       pills.innerHTML = '';
       pills.append(
-        pill(`Root: ${d.root.available ? d.root.manager : 'Non-root'}`, d.root.available ? 'ok' : 'err'),
-        pill(`Chroot: ${r.mounted ? 'Mounted' : (r.installed ? 'Unmounted' : 'Belum ada')}`, r.mounted ? 'ok' : 'warn'),
+        d.activeRuntime === 'proot'
+          ? pill(`Mode: PRoot (Non-Root)`, d.prootAvailable ? 'ok' : 'err')
+          : pill(`Root: ${d.root.available ? d.root.manager : 'Non-root'}`, d.root.available ? 'ok' : 'err'),
+        pill(`${d.activeRuntime === 'proot' ? 'PRoot' : 'Chroot'}: ${r.mounted ? 'Ready' : (r.installed ? 'Terpasang' : 'Belum ada')}`, r.mounted ? 'ok' : 'warn'),
         pill(`SSH :${d.sshPort} ${r.sshRunning ? 'ON' : 'OFF'}`, r.sshRunning ? 'ok' : 'warn'),
         pill(`Web :${d.webPort} ON`, 'ok'),
         pill(`Tunnel: ${t.running ? 'ON' : 'OFF'}`, t.running ? 'ok' : 'warn'),

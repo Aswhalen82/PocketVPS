@@ -110,7 +110,7 @@ class VpsToolboxManager(
 
     // --- Active Ports & Processes ---
     suspend fun listListeningPorts(): List<ListeningPort> = withContext(Dispatchers.IO) {
-        val res = RootShell.exec(
+        val res = chroot.execHost(
             """
                 if command -v ss >/dev/null 2>&1; then
                     ss -tulpn 2>/dev/null | tail -n +2
@@ -145,7 +145,7 @@ class VpsToolboxManager(
     suspend fun killProcess(pid: Int, force: Boolean = false): ShellResult = withContext(Dispatchers.IO) {
         if (pid <= 1) return@withContext ShellResult(-1, "", "PID sistem tidak boleh dihentikan")
         val sig = if (force) "-KILL" else "-TERM"
-        RootShell.exec("kill $sig $pid 2>&1 && echo 'OK: PID $pid dihentikan ($sig)'", timeoutSec = 10)
+        chroot.execHost("kill $sig $pid 2>&1 && echo 'OK: PID $pid dihentikan ($sig)'", timeoutSec = 10)
     }
 
     // --- Backup & Restore VPS data ---
@@ -154,9 +154,15 @@ class VpsToolboxManager(
         if (!mountRes.isSuccess) return@withContext mountRes
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
         val outName = "pocketvps-backup-$stamp.tar.gz"
-        val hostDir = "/sdcard/PocketVPS-Backup"
+        val hostDir = if (chroot.useProotMode) {
+            val ext = context.getExternalFilesDir("backups") ?: File(context.filesDir, "backups")
+            ext.mkdirs()
+            ext.absolutePath
+        } else {
+            "/sdcard/PocketVPS-Backup"
+        }
         val hostOut = "$hostDir/$outName"
-        val rootfs = ChrootManager.ROOTFS_DIR
+        val rootfs = chroot.activeRootfsDir
         onLine("==> Membuat backup VPS (/var/www/apps, /var/www/html, /etc/pocketvps, /root/.ssh, /etc/nginx)...")
         val cmd = """
             set -e
@@ -174,7 +180,7 @@ class VpsToolboxManager(
             ls -lh ${RootShell.shellQuote(hostOut)}
             echo "OK: Backup tersimpan di $hostOut"
         """.trimIndent()
-        val res = RootShell.execStreaming(cmd, timeoutSec = 240, onLine = onLine)
+        val res = chroot.execHost(cmd, timeoutSec = 240, onLine = onLine)
         if (res.isSuccess) logs.ok(TAG, "Backup dibuat: $hostOut")
         res
     }
@@ -189,11 +195,15 @@ class VpsToolboxManager(
                 FileOutputStream(temp).use { out -> input.copyTo(out, 64 * 1024) }
             } ?: return@withContext ShellResult(-1, "", "Gagal membaca file backup")
             onLine("==> Mengekstrak backup ke rootfs...")
-            val res = RootShell.execStreaming(
-                "set -e && tar -xzf ${RootShell.shellQuote(temp.absolutePath)} -C ${RootShell.shellQuote(ChrootManager.ROOTFS_DIR)} && echo 'OK: Restore backup selesai!'",
-                timeoutSec = 240,
-                onLine = onLine,
-            )
+            val res = if (chroot.useProotMode) {
+                chroot.proot.extractTarArchive(temp, chroot.proot.rootfsDir, onLine)
+            } else {
+                RootShell.execStreaming(
+                    "set -e && tar -xzf ${RootShell.shellQuote(temp.absolutePath)} -C ${RootShell.shellQuote(chroot.activeRootfsDir)} && echo 'OK: Restore backup selesai!'",
+                    timeoutSec = 240,
+                    onLine = onLine,
+                )
+            }
             if (res.isSuccess) logs.ok(TAG, "Restore backup berhasil")
             res
         } finally {

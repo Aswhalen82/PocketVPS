@@ -2,11 +2,11 @@
   <img src="assets/icon.svg" width="128" height="128" alt="PocketVPS Icon" />
 
   <h1>PocketVPS</h1>
-  <p><strong>Ubah HP Android Root menjadi Server Linux VPS Penuh 24/7</strong></p>
+  <p><strong>Ubah HP Android (Root maupun Non-Root) menjadi Server Linux VPS Penuh 24/7</strong></p>
 
   <p>
-    <img alt="Version" src="https://img.shields.io/badge/version-v1.2.0-22D3EE?style=for-the-badge" />
-    <img alt="Platform" src="https://img.shields.io/badge/Android-8.0%2B%20(Root)-10B981?style=for-the-badge&logo=android&logoColor=white" />
+    <img alt="Version" src="https://img.shields.io/badge/version-v1.3.0-22D3EE?style=for-the-badge" />
+    <img alt="Platform" src="https://img.shields.io/badge/Android-8.0%2B%20(Root%20%2F%20Non--Root)-10B981?style=for-the-badge&logo=android&logoColor=white" />
     <img alt="Tech" src="https://img.shields.io/badge/Kotlin%20%7C%20Compose-Material%203-38BDF8?style=for-the-badge&logo=kotlin&logoColor=white" />
     <img alt="Build" src="https://img.shields.io/badge/Release-R8%20Signed%20APK-F59E0B?style=for-the-badge" />
   </p>
@@ -24,9 +24,13 @@
 
 ---
 
-**PocketVPS** adalah aplikasi Android native (Kotlin + Jetpack Compose + Material 3) yang mengubah perangkat Android **rooted** (Magisk / KernelSU / APatch) menjadi **server Linux `chroot` penuh** dengan performa kernel native — lengkap dengan terminal interaktif gaya Termux, OpenSSH/SFTP, File Manager, Deploy Web/Git/Bot WA, VPS Toolbox, Cloudflare Tunnel, serta Web Admin Panel offline.
+**PocketVPS** adalah aplikasi Android native (Kotlin + Jetpack Compose + Material 3) dengan mode **Dual Runtime**:
+- **Root (`chroot`)** — Magisk / KernelSU / APatch dengan performa kernel native & dukungan semua port.
+- **Non-Root (`PRoot`)** — berjalan tanpa root memakai binary `libproot.so` + `libproot-loader.so` bawaan (`arm64-v8a` & `x86_64`) dan ekstraktor `.tar.gz`/`.tar.xz` pure-Java (port `>= 1024`).
 
-> **Persyaratan:** Perangkat Android **8.0+ (API 26)** dengan akses **root (`su`)**. Target SDK **35** (Android 15).
+Tersedia pilihan **`Auto`**, **`Root`**, atau **`PRoot`** langsung di tab **Home** maupun **Setelan**.
+
+> **Persyaratan:** Android **8.0+ (API 26)**, Target SDK **35** (Android 15). Mode Non-Root (`PRoot`) mendukung `arm64-v8a` dan `x86_64`. Lihat atribusi lisensi komponen di [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 
@@ -147,7 +151,7 @@ flowchart LR
 
 ## Cara Pakai
 
-1. Unduh **`PocketVPS-v1.2.0-release.apk`** dari halaman **Releases** dan pasang di HP Android root.
+1. Unduh **`PocketVPS-v1.3.0-release.apk`** dari halaman **Releases** dan pasang di HP Android root.
    - *(Rilis `v1.0.0` hingga `v1.2.0` memakai sidik jari sertifikat yang sama, sehingga bisa langsung **update** tanpa uninstall.)*
 2. Buka **PocketVPS**, izinkan notifikasi dan akses **Root (`su`)** saat diminta Magisk / KernelSU / APatch.
 3. Di tab **Home** → ketuk ikon **Setelan (gir)** → matikan optimasi baterai (*Doze mode*) agar server tidak dihentikan sistem. Catat / salin **Password Web Admin Panel** dan **Password Root SSH**.
@@ -232,13 +236,14 @@ chmod +x gradlew scripts/*.sh
 bash scripts/release.sh 1.2.0 "Catatan rilis"
 
 # Verifikasi APK yang sudah diunduh/dibangun
-bash scripts/verify_apk.sh path/ke/PocketVPS-v1.2.0-release.apk
+bash scripts/verify_apk.sh path/ke/PocketVPS-v1.3.0-release.apk
 ```
 
 ---
 
 ## Changelog
 
+- **`v1.3.0` (`versionCode 6`)** — Mode **Dual Runtime (`Auto` / `Root Chroot` / `Non-Root PRoot`)**: bundle binary `libproot.so` & `libproot-loader.so` (`arm64-v8a`, `x86_64`, 16 KB aligned), ekstraktor `.tar.gz`/`.tar.xz` pure-Java (`commons-compress` + `xz`), synthetic `/proc` untuk SELinux non-root, opsi `PROOT_NO_SECCOMP`, File Manager & Terminal & Toolbox adaptif tanpa root, clamping port SSH `>= 1024`, dan `THIRD_PARTY_NOTICES.md`.
 - **`v1.2.0` (`versionCode 5`)** — Terminal interaktif gaya Termux (multi-tab, PTY, ANSI SGR, extra keys bar), File Manager lengkap & SFTP/SSH Key Hub (`ed25519`, `authorized_keys`, toggle `PasswordAuthentication`), VPS Toolbox (Cron, Ports, Processes, Backup/Restore, Timezone, `services.sh`, Cache Cleaner, Netdiag), navigasi 5 tab, dan parity Web Admin Panel.
 - **`v1.1.0` (`versionCode 4`)** — Katalog multi-distro (Alpine, Ubuntu 24.04 LTS, Debian 12/13, Kali, Arch), 9 stack server dengan status `Terpasang` / `Perbarui`, serta Deploy Web/Git/Bot WA (`AppDeployManager` & `DeployScreen`).
 - **`v1.0.2`** — Perbaikan eksekusi chroot `chroot: exec /bin/env: No such file or directory (exit 127)` dengan memanggil `chroot "$ROOTFS" /bin/sh -c` langsung.

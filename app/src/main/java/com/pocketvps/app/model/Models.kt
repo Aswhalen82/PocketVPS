@@ -140,11 +140,26 @@ data class DeployedApp(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
+enum class RuntimeMode(val id: String, val label: String, val shortLabel: String) {
+    AUTO("auto", "Otomatis (Deteksi)", "Auto"),
+    ROOT_CHROOT("root", "Root (Chroot)", "Root"),
+    NON_ROOT_PROOT("proot", "Non-Root (PRoot)", "PRoot"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): RuntimeMode = entries.find { it.id == id } ?: AUTO
+    }
+}
+
 data class VpsState(
     val serviceRunning: Boolean = false,
     val webServerRunning: Boolean = false,
     val webPort: Int = 8080,
     val sshPort: Int = 2222,
+    val runtimeMode: RuntimeMode = RuntimeMode.AUTO,
+    val activeRuntime: String = "root", // "root" | "proot"
+    val prootAvailable: Boolean = false,
+    val prootDetails: String = "",
     val bindAllInterfaces: Boolean = true,
     val autoStartBoot: Boolean = true,
     val autoMountOnStart: Boolean = true,
@@ -165,8 +180,8 @@ data class VpsState(
 )
 
 enum class TerminalMode(val id: String, val label: String) {
-    CHROOT("chroot", "Linux Chroot"),
-    ANDROID_ROOT("android", "Android Root"),
+    CHROOT("chroot", "Linux Shell"),
+    ANDROID_ROOT("android", "Host Shell"),
 }
 
 data class TerminalEntry(

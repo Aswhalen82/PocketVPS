@@ -84,9 +84,19 @@ fun LinuxScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("Linux Chroot VPS", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+        val isProot = state.activeRuntime == "proot"
         Text(
-            "Pilih distro Linux (Alpine, Ubuntu, Debian, Kali, Arch) & pasang stack VPS. Tools yang sudah terpasang otomatis ditandai dan dikunci.",
+            if (isProot) "Linux PRoot (Non-Root)" else "Linux Chroot VPS",
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            color = TextPrimary,
+        )
+        Text(
+            if (isProot) {
+                "Berjalan tanpa root menggunakan PRoot (port >= 1024). Pilih distro Linux (Alpine/Ubuntu/Debian/Kali/Arch) & pasang stack VPS."
+            } else {
+                "Pilih distro Linux (Alpine, Ubuntu, Debian, Kali, Arch) & pasang stack VPS. Tools yang sudah terpasang otomatis ditandai dan dikunci."
+            },
             color = TextMuted,
             fontSize = 12.sp,
         )
@@ -125,8 +135,8 @@ fun LinuxScreen(
                 }
                 StatusPill(
                     label = when {
-                        r.mounted -> "MOUNTED"
-                        r.installed -> "UNMOUNTED"
+                        r.mounted -> if (isProot) "PROOT SIAP" else "MOUNTED"
+                        r.installed -> if (isProot) "NONAKTIF" else "UNMOUNTED"
                         else -> "KOSONG"
                     },
                     color = if (r.mounted) AccentEmerald else AccentAmber,
@@ -150,7 +160,14 @@ fun LinuxScreen(
                         contentColor = Color(0xFF061B22),
                     ),
                 ) {
-                    Text(if (r.mounted) "Unmount" else "Mount Chroot", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (r.mounted) {
+                            if (isProot) "Hentikan PRoot" else "Unmount"
+                        } else {
+                            if (isProot) "Siapkan PRoot" else "Mount Chroot"
+                        },
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
                 Button(
                     onClick = { if (r.sshRunning) controller.stopSsh() else controller.startSsh() },

@@ -73,9 +73,11 @@ class VpsForegroundService : Service() {
         controller.logs.ok("Service", "PocketVPS Foreground Service aktif 24/7")
 
         scope.launch {
-            val root = com.pocketvps.app.core.RootShell.detectRoot()
-            if (root.available && controller.prefs.autoMountOnStart) {
-                val info = controller.chroot.inspectStatus(root.busyboxPath)
+            controller.refreshAll()
+            val s = controller.state.value
+            val runtimeReady = if (s.activeRuntime == "proot") s.prootAvailable else s.root.available
+            if (runtimeReady && controller.prefs.autoMountOnStart) {
+                val info = controller.chroot.inspectStatus(s.root.busyboxPath)
                 if (info.installed) {
                     val m = controller.chroot.mount()
                     if (m.isSuccess) {

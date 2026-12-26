@@ -97,6 +97,14 @@ class VpsPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_SSH_PASS_AUTH, true)
         set(value) = prefs.edit().putBoolean(KEY_SSH_PASS_AUTH, value).apply()
 
+    var runtimeMode: com.pocketvps.app.model.RuntimeMode
+        get() = com.pocketvps.app.model.RuntimeMode.fromId(prefs.getString(KEY_RUNTIME_MODE, "auto"))
+        set(value) = prefs.edit().putString(KEY_RUNTIME_MODE, value.id).apply()
+
+    var prootNoSeccomp: Boolean
+        get() = prefs.getBoolean(KEY_PROOT_NO_SECCOMP, false)
+        set(value) = prefs.edit().putBoolean(KEY_PROOT_NO_SECCOMP, value).apply()
+
     companion object {
         private const val PREFS_NAME = "pocketvps_prefs"
         private const val KEY_WEB_PORT = "web_port"
@@ -106,6 +114,8 @@ class VpsPrefs(context: Context) {
         private const val KEY_SSH_ROOT_PASSWORD = "ssh_root_password"
         private const val KEY_SSH_AUTH_KEY = "ssh_auth_key"
         private const val KEY_SSH_PASS_AUTH = "ssh_pass_auth"
+        private const val KEY_RUNTIME_MODE = "runtime_mode"
+        private const val KEY_PROOT_NO_SECCOMP = "proot_no_seccomp"
         private const val KEY_AUTO_START_BOOT = "auto_start_boot"
         private const val KEY_AUTO_MOUNT = "auto_mount"
         private const val KEY_AUTO_START_SSH = "auto_start_ssh"

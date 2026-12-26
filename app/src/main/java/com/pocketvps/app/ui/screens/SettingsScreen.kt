@@ -83,6 +83,7 @@ fun SettingsScreen(
     var bindSdcard by remember { mutableStateOf(prefs.bindSdcard) }
     var wakeLock by remember { mutableStateOf(prefs.wakeLockEnabled) }
     var wifiLock by remember { mutableStateOf(prefs.wifiLockEnabled) }
+    var prootNoSeccomp by remember { mutableStateOf(prefs.prootNoSeccomp) }
 
     val sdf = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
 
@@ -94,6 +95,48 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("Settings & Logs", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+
+        VpsCard {
+            Text("Mode Runtime (Root / Non-Root)", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Pilih Root (Chroot) untuk performa native, Non-Root (PRoot) untuk HP tanpa root, atau Auto.",
+                fontSize = 12.sp,
+                color = TextMuted,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                com.pocketvps.app.model.RuntimeMode.entries.forEach { mode ->
+                    val selected = state.runtimeMode == mode
+                    if (selected) {
+                        Button(
+                            onClick = { controller.setRuntimeMode(mode) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF04222A)),
+                        ) { Text(mode.shortLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
+                    } else {
+                        OutlinedButton(
+                            onClick = { controller.setRuntimeMode(mode) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                        ) { Text(mode.shortLabel, fontSize = 12.sp, color = TextPrimary, maxLines = 1) }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Status: ${if (state.activeRuntime == "proot") state.prootDetails else if (state.root.available) "${state.root.manager} (${state.root.details})" else "Root tidak tersedia"}",
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                color = AccentCyan,
+            )
+            Spacer(Modifier.height(6.dp))
+            SettingToggle("PRoot Compatibility (PROOT_NO_SECCOMP)", prootNoSeccomp) {
+                prootNoSeccomp = it
+                prefs.prootNoSeccomp = it
+            }
+        }
 
         VpsCard {
             Text("Kredensial & Port", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
